@@ -85,8 +85,8 @@ python Scripts/pywin32_postinstall.py -install
 ### macOS
 ```bash
 pip install -r requirements.txt
-# Accessibility permissions required on first run
-# System Preferences → Security & Privacy → Privacy → Accessibility
+# No permissions required. Optional: allow Screen Recording for real window titles
+# System Settings → Privacy & Security → Screen Recording
 ```
 
 ## Testing on macOS
@@ -159,8 +159,7 @@ Since this was developed on Windows/WSL, testing on macOS is needed:
 
 ### macOS
 - **ImportError: No module named 'Quartz'**: Run `pip install pyobjc-framework-Quartz`
-- **Empty window list**: Grant accessibility permissions
-- **Permission denied**: Go to System Preferences → Security & Privacy → Accessibility
+- **Windows show app names instead of titles**: Expected without Screen Recording permission. To see titles, allow the app you run Python from in System Settings → Privacy & Security → Screen Recording, then restart it
 - **Always-on-top not working**: Check macOS window management permissions
 
 ## Development Notes

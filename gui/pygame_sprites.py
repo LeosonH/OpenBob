@@ -78,7 +78,9 @@ class Persona(pygame.sprite.Sprite):
 
         # Font caching for performance
         self._emoji_font_cache = {}  # Cache emoji fonts by size
-        self._name_surface_cache = None  # Cache rendered name (doesn't change)
+        self._name_surface_cache = None  # Cache rendered name label
+        self.window_count = 1  # Windows this persona stands for
+        self._name_cache_count = None
 
         self.render()
 
@@ -151,10 +153,12 @@ class Persona(pygame.sprite.Sprite):
             emoji_rect = emoji_surf.get_rect(center=(50, 35 + bob_offset))
             self.image.blit(emoji_surf, emoji_rect)
 
-        # Draw name (cached since it never changes)
-        if self._name_surface_cache is None:
+        # Draw name, with a window count when one persona stands for several
+        if self._name_surface_cache is None or self._name_cache_count != self.window_count:
             font_name = pygame.font.Font(None, 16)
-            self._name_surface_cache = font_name.render(self.name, True, (50, 50, 50))
+            label = self.name if self.window_count <= 1 else f"{self.name} \u00d7{self.window_count}"
+            self._name_surface_cache = font_name.render(label, True, (50, 50, 50))
+            self._name_cache_count = self.window_count
         name_surf = self._name_surface_cache
         name_rect = name_surf.get_rect(center=(50, 65))
         self.image.blit(name_surf, name_rect)

@@ -1,4 +1,5 @@
 """macOS-specific window tracking implementation."""
+import os
 import sys
 import logging
 from typing import List, Optional
@@ -78,6 +79,8 @@ class MacOSWindowTracker(WindowTrackerBase):
             return []
 
         windows = []
+        windows_by_pid = {}
+        own_pid = os.getpid()
         active_app_name = self._get_active_app_name()
 
         try:
@@ -97,6 +100,11 @@ class MacOSWindowTracker(WindowTrackerBase):
                 title = window.get('kCGWindowName', '')
                 owner = window.get('kCGWindowOwnerName', '')
                 window_id = window.get('kCGWindowNumber', 0)
+                owner_pid = window.get('kCGWindowOwnerPID', 0)
+
+                # Skip the tracker's own window
+                if owner_pid == own_pid:
+                    continue
 
                 # Without Screen Recording permission macOS hides other apps'
                 # titles, so fall back to the app name.
@@ -114,6 +122,14 @@ class MacOSWindowTracker(WindowTrackerBase):
                 # Check if this window belongs to the active application
                 is_active = (owner == active_app_name)
 
+                # Without titles an app's windows look identical, so show
+                # one persona per app, keyed by its process ID.
+                if not self._has_title_access:
+                    if owner_pid in windows_by_pid:
+                        windows_by_pid[owner_pid].window_count += 1
+                        continue
+                    window_id = owner_pid
+
                 window_info = WindowInfo(
                     hwnd=window_id,
                     title=title,
@@ -122,6 +138,8 @@ class MacOSWindowTracker(WindowTrackerBase):
                     is_visible=True
                 )
                 windows.append(window_info)
+                if not self._has_title_access:
+                    windows_by_pid[owner_pid] = window_info
 
         except Exception as e:
             logger.error(f"Error enumerating windows on macOS: {e}")

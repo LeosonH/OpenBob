@@ -57,7 +57,7 @@ window-tracker/
 
 ### Requirements
 - **Windows** or **macOS**
-- Python 3.7+
+- Python 3.10+
 
 ### Setup
 
@@ -73,8 +73,8 @@ python Scripts/pywin32_postinstall.py -install
 
 - **Windows**: Uses Windows API via `pywin32` and `psutil`
 - **macOS**: Uses Quartz and AppKit frameworks via `pyobjc`
-  - May require granting accessibility permissions on first run
-  - Go to System Preferences → Security & Privacy → Privacy → Accessibility
+  - No permissions needed: each app appears under its app name, with one persona per app (a `×2` badge means it has two windows open)
+  - Optional: to see real window titles (and one persona per window), allow the app you run Python from (e.g. Terminal) in System Settings → Privacy & Security → Screen Recording, then restart it
 
 ## Running the Application
 
@@ -217,5 +217,5 @@ Creative Commons CC0 1.0
 
 ## Credits
 
-- pygame
+- pygame-ce
 - **Character sprites** from [Kenney's Roguelike Pack](https://kenney.nl/assets/roguelike-characters) (CC0 License)

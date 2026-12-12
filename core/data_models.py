@@ -17,6 +17,7 @@ class WindowInfo:
     active_time: timedelta = field(default_factory=timedelta)
     is_active: bool = False
     is_visible: bool = True
+    window_count: int = 1  # Windows merged into this entry (macOS without titles)
 
     def update_times(self, interval: float, is_currently_active: bool):
         """Update time tracking for this window.

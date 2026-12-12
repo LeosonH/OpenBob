@@ -835,6 +835,7 @@ class PygameHouseView:
         # Create persona at door
         door_center = self._get_door_center()
         persona = Persona(emoji, persona_name, door_center, speech)
+        persona.window_count = window.window_count
 
         # Add to groups
         self.personas.add(persona)
@@ -881,8 +882,9 @@ class PygameHouseView:
 
         persona = self._persona_map[window.hwnd]
 
-        # Update active state and speech
+        # Update active state, window count and speech
         persona.is_active = window.is_active
+        persona.window_count = window.window_count
 
         # Check if persona is still in grace period (just spawned)
         spawn_time = self._persona_spawn_time.get(window.hwnd, 0)

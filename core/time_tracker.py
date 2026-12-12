@@ -189,6 +189,7 @@ class TimeTracker:
                         existing.title = window_info.title
                         existing.is_visible = window_info.is_visible
                         existing.is_active = is_currently_active
+                        existing.window_count = window_info.window_count
                     else:
                         # Add new window
                         window_info.first_seen = datetime.now()
