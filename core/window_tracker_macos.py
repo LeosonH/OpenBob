@@ -18,6 +18,13 @@ try:
 except ImportError:
     MACOS_AVAILABLE = False
 
+try:
+    # macOS 10.15+: other apps' window titles are only visible with
+    # Screen Recording permission.
+    from Quartz import CGPreflightScreenCaptureAccess
+except ImportError:
+    CGPreflightScreenCaptureAccess = None
+
 from config import MIN_TITLE_LENGTH
 
 logger = logging.getLogger(__name__)
@@ -29,8 +36,32 @@ class MacOSWindowTracker(WindowTrackerBase):
     def __init__(self):
         """Initialize macOS window tracker."""
         self._workspace = None
+        self._has_title_access = True
         if MACOS_AVAILABLE:
             self._workspace = NSWorkspace.sharedWorkspace()
+            self._has_title_access = self._check_title_access()
+
+    def _check_title_access(self) -> bool:
+        """Check for Screen Recording permission without prompting for it.
+
+        Without it macOS hides other apps' window titles, so windows are
+        labelled with their app name instead.
+        """
+        if CGPreflightScreenCaptureAccess is None:
+            return True
+        try:
+            if CGPreflightScreenCaptureAccess():
+                return True
+        except Exception as e:
+            logger.debug(f"Error checking Screen Recording permission: {e}")
+            return True
+        logger.warning(
+            "Screen Recording permission is not granted, so other apps' window "
+            "titles are hidden; showing app names instead. To see titles, allow "
+            "the app that runs Python (e.g. Terminal) in System Settings > "
+            "Privacy & Security > Screen Recording, then restart it."
+        )
+        return False
 
     def is_supported(self) -> bool:
         """Check if macOS platform is available."""
@@ -66,6 +97,11 @@ class MacOSWindowTracker(WindowTrackerBase):
                 title = window.get('kCGWindowName', '')
                 owner = window.get('kCGWindowOwnerName', '')
                 window_id = window.get('kCGWindowNumber', 0)
+
+                # Without Screen Recording permission macOS hides other apps'
+                # titles, so fall back to the app name.
+                if not title and not self._has_title_access:
+                    title = owner
 
                 # Skip windows without titles or from system processes
                 if not title or len(title) < MIN_TITLE_LENGTH:

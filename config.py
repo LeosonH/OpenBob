@@ -1,5 +1,8 @@
 """Configuration constants for the Window Tracker application."""
 
+# Application version
+VERSION = "0.1.1"
+
 # Polling intervals (seconds)
 WINDOW_ENUMERATION_INTERVAL = 1.0
 

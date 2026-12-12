@@ -21,7 +21,7 @@ def main():
     except ImportError:
         print("ERROR: pygame not found.")
         print("\nPlease install pygame:")
-        print("pip install pygame")
+        print("pip install pygame-ce")
         return 1
 
     # Check platform support
