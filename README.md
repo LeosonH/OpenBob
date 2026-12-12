@@ -13,6 +13,11 @@ Watch your apps come alive as personas:
 - **Close an app** - They say goodbye and exit through the door
 - **Active window** - Golden glow with floating particles
 - **Idle time** - Characters wander around the house naturally
+- **At the desk** - The app you're using works at the desk
+- **On the sofa** - Apps you haven't touched in a few minutes take a seat (two fit)
+- **Napping** - Apps idle for 15+ minutes doze off with floating "z"s
+- **Click a persona** - See its app, status, open time, focus time and when you last used it, and jump to the app with **Switch to**
+- **Window badge** - A red badge shows how many windows an app has open (macOS, when titles are hidden)
 - **Speech bubbles** - See what they're saying in real-time
 
 **Speech System (currently hardcoded):**
@@ -20,6 +25,8 @@ Watch your apps come alive as personas:
 - **Active**: "Check this out!", "In the zone!", "Pay attention to me!" (when focused)
 - **Idle**: "Just hanging out", "What's everyone up to?", "Yawn..." (random, 30-90s intervals)
 - **Exit**: "Goodbye!", "See you later!", "Peace out!" (when closing)
+- **About you**: Idle lines often use real usage, like "Nobody's clicked me in 25 minutes...", "I've been open for 2 hours!" or "I've got 3 windows open!", plus a few time-of-day lines
+- **Welcome back**: Refocus an app after 10+ minutes away and it greets you ("Missed me? It's been 40 minutes!")
 - **Staggered timing**: Each persona has independent speech intervals to prevent coordination
 - **Grace period**: 3-second delay before new apps can speak
 
@@ -73,7 +80,7 @@ python Scripts/pywin32_postinstall.py -install
 
 - **Windows**: Uses Windows API via `pywin32` and `psutil`
 - **macOS**: Uses Quartz and AppKit frameworks via `pyobjc`
-  - No permissions needed: each app appears under its app name, with one persona per app (a `×2` badge means it has two windows open)
+  - No permissions needed: each app appears under its app name, with one persona per app (a red badge shows how many windows it has open)
   - Optional: to see real window titles (and one persona per window), allow the app you run Python from (e.g. Terminal) in System Settings → Privacy & Security → Screen Recording, then restart it
 
 ## Running the Application
@@ -84,6 +91,7 @@ python main.py
 
 **Controls:**
 - **ESC** - Exit application
+- **Click a persona** - Show its details card; click elsewhere to close
 - **Stats Button** (bottom-left) - View app usage statistics
 - **Always On Top Button** (bottom-center) - Toggle always-on-top mode
 - **Mute Button** (bottom-right) - Toggle sound on/off
@@ -159,6 +167,15 @@ In `gui/pygame_house_view.py` (`__init__`):
 self._speech_interval_min = 10.0  # More frequent (default: 30.0)
 self._speech_interval_max = 30.0  # (default: 90.0)
 self._speech_duration = 8.0       # Longer display (default: 5.0)
+```
+
+### Adjust Desk / Sofa / Nap Timing
+At the top of `gui/pygame_house_view.py` (module-level constants):
+```python
+SOFA_AFTER_SECONDS = 3 * 60            # Idle apps sit on the sofa
+NAP_AFTER_SECONDS = 15 * 60            # Long-idle apps doze off
+RETURN_GREETING_AFTER_SECONDS = 10 * 60
+CONTEXT_SPEECH_CHANCE = 0.6            # How often idle lines use real usage data
 ```
 
 ### Add Custom Speech Lines

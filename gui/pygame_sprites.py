@@ -79,8 +79,13 @@ class Persona(pygame.sprite.Sprite):
         # Font caching for performance
         self._emoji_font_cache = {}  # Cache emoji fonts by size
         self._name_surface_cache = None  # Cache rendered name label
-        self.window_count = 1  # Windows this persona stands for
-        self._name_cache_count = None
+        self.window_count = 1  # Windows this persona stands for (shown as a badge)
+        self._badge_cache = None
+        self._badge_cache_count = None
+
+        # Napping (long-idle apps doze off and show floating "z"s)
+        self.is_napping = False
+        self._zzz_font = None
 
         self.render()
 
@@ -99,9 +104,11 @@ class Persona(pygame.sprite.Sprite):
                 pygame.draw.circle(glow_surf, (255, 215, 0, alpha), (50, 40), radius)
             self.image.blit(glow_surf, (0, 0))
 
-        # Bob animation offset (more pronounced when walking)
+        # Bob animation offset (more pronounced when walking, slow breathing when napping)
         if self.is_moving and self.walk_speed > 0.5:
             bob_offset = math.sin(self.walk_frame * 4) * 5
+        elif self.is_napping:
+            bob_offset = math.sin(self.bob_time * 0.4) * 1
         else:
             bob_offset = math.sin(self.bob_time) * 2
 
@@ -153,17 +160,57 @@ class Persona(pygame.sprite.Sprite):
             emoji_rect = emoji_surf.get_rect(center=(50, 35 + bob_offset))
             self.image.blit(emoji_surf, emoji_rect)
 
-        # Draw name, with a window count when one persona stands for several
-        if self._name_surface_cache is None or self._name_cache_count != self.window_count:
+        # Draw name (cached since it never changes)
+        if self._name_surface_cache is None:
             font_name = pygame.font.Font(None, 16)
-            label = self.name if self.window_count <= 1 else f"{self.name} \u00d7{self.window_count}"
-            self._name_surface_cache = font_name.render(label, True, (50, 50, 50))
-            self._name_cache_count = self.window_count
+            text_surf = font_name.render(self.name, True, (50, 50, 50))
+            # Light pill behind the name so it stays readable on the rug and sofa
+            pill = pygame.Surface((text_surf.get_width() + 8, text_surf.get_height() + 2), pygame.SRCALPHA)
+            pygame.draw.rect(pill, (255, 250, 240, 170), pill.get_rect(), border_radius=5)
+            pill.blit(text_surf, (4, 1))
+            self._name_surface_cache = pill
         name_surf = self._name_surface_cache
         name_rect = name_surf.get_rect(center=(50, 65))
         self.image.blit(name_surf, name_rect)
 
+        if self.window_count > 1:
+            self._draw_window_badge()
+
+        if self.is_napping and not self.is_moving:
+            self._draw_zzz()
+
         self.rect = self.image.get_rect(center=self.pos)
+
+    def _draw_window_badge(self):
+        """Draw a notification-style badge with the window count at the top right."""
+        if self._badge_cache is None or self._badge_cache_count != self.window_count:
+            font = pygame.font.Font(None, 17)
+            text = str(self.window_count) if self.window_count < 100 else "99+"
+            text_surf = font.render(text, True, (255, 255, 255))
+            height = 18
+            width = max(height, text_surf.get_width() + 10)
+            badge = pygame.Surface((width, height), pygame.SRCALPHA)
+            pygame.draw.rect(badge, (205, 60, 50), badge.get_rect(), border_radius=height // 2)
+            pygame.draw.rect(badge, (255, 255, 255), badge.get_rect(), 2, border_radius=height // 2)
+            badge.blit(text_surf, text_surf.get_rect(center=(width / 2, height / 2 + 1)))
+            self._badge_cache = badge
+            self._badge_cache_count = self.window_count
+        # Top-right corner of the character sprite
+        self.image.blit(self._badge_cache, self._badge_cache.get_rect(center=(74, 14)))
+
+    def _draw_zzz(self):
+        """Draw "z"s drifting up from a napping persona's head."""
+        if self._zzz_font is None:
+            self._zzz_font = pygame.font.Font(None, 22)
+        for i in range(3):
+            # Each z rises and fades on a staggered 3-second loop
+            phase = (self.bob_time / 9.0 + i / 3.0) % 1.0
+            alpha = int(255 * (1.0 - phase))
+            z_surf = self._zzz_font.render("z" if i % 2 == 0 else "Z", True, (70, 90, 160))
+            z_surf.set_alpha(alpha)
+            x = 30 - i * 6 + math.sin(phase * math.pi * 2) * 3
+            y = 18 - phase * 18
+            self.image.blit(z_surf, (x, y))
 
     def set_target(self, target_pos):
         """Set movement target with animation.

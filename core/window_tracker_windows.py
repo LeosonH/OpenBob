@@ -125,6 +125,20 @@ class WindowsWindowTracker(WindowTrackerBase):
             logger.debug(f"Error validating window {hwnd}: {e}")
             return False
 
+    def activate_window(self, window) -> bool:
+        """Bring a window to the front, restoring it if minimized."""
+        if not WINDOWS_AVAILABLE:
+            return False
+        try:
+            if win32gui.IsIconic(window.hwnd):
+                win32gui.ShowWindow(window.hwnd, win32con.SW_RESTORE)
+            win32gui.SetForegroundWindow(window.hwnd)
+            return True
+        except Exception as e:
+            # Windows can refuse focus changes from background apps
+            logger.warning(f"Could not activate window {window.hwnd}: {e}")
+            return False
+
     def _get_window_title(self, hwnd: int) -> str:
         """Get window title.
 

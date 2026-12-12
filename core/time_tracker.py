@@ -96,6 +96,23 @@ class TimeTracker:
         with self._lock:
             return self._windows.get(hwnd)
 
+    def activate_window(self, hwnd: int) -> bool:
+        """Bring a tracked window's app to the front.
+
+        Args:
+            hwnd: Window handle
+
+        Returns:
+            True if the request was made
+        """
+        if self._window_tracker is None:
+            return False
+        with self._lock:
+            window = self._windows.get(hwnd)
+        if window is None:
+            return False
+        return self._window_tracker.activate_window(window)
+
     def is_running(self) -> bool:
         """Check if the tracker is currently running.
 

@@ -35,3 +35,21 @@ def format_timedelta(td: timedelta) -> str:
         parts.append(f"{seconds}s")
 
     return " ".join(parts)
+
+
+def format_duration_words(seconds: float) -> str:
+    """Format a duration for speech, like "5 minutes" or "1.5 hours".
+
+    Args:
+        seconds: Duration in seconds
+
+    Returns:
+        Rounded, human-friendly duration
+    """
+    minutes = max(1, int(seconds // 60))
+    if minutes < 60:
+        return "1 minute" if minutes == 1 else f"{minutes} minutes"
+    hours = round(seconds / 1800) / 2  # Nearest half hour
+    if hours == 1:
+        return "1 hour"
+    return f"{hours:g} hours"

@@ -18,6 +18,8 @@ class WindowInfo:
     is_active: bool = False
     is_visible: bool = True
     window_count: int = 1  # Windows merged into this entry (macOS without titles)
+    last_active: Optional[datetime] = None  # Last time this window had focus
+    pid: Optional[int] = None  # Owning process ID, where the platform provides it
 
     def update_times(self, interval: float, is_currently_active: bool):
         """Update time tracking for this window.
@@ -31,9 +33,18 @@ class WindowInfo:
 
         if is_currently_active:
             self.active_time += timedelta(seconds=interval)
+            self.last_active = self.last_seen
             self.is_active = True
         else:
             self.is_active = False
+
+    @property
+    def idle_seconds(self) -> float:
+        """Seconds since this window last had focus (or since it appeared)."""
+        if self.is_active:
+            return 0.0
+        since = self.last_active or self.first_seen
+        return max(0.0, (datetime.now() - since).total_seconds())
 
     def __hash__(self):
         """Make WindowInfo hashable by hwnd."""

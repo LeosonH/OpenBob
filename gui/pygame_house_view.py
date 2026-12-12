@@ -1,4 +1,5 @@
 """Pygame-based house view for window tracking."""
+import math
 import pygame
 import random
 import sys
@@ -12,8 +13,8 @@ from gui.pygame_sprites import Persona, Door, SpeechBubble
 from gui.pygame_particles import ParticleSystem
 from gui.pygame_sounds import SoundManager
 from config import ALWAYS_ON_TOP
-from utils.formatters import format_timedelta
-from datetime import timedelta
+from utils.formatters import format_timedelta, format_duration_words
+from datetime import datetime, timedelta
 import platform
 
 
@@ -319,6 +320,35 @@ IDLE_TEXT_OPTIONS = [
     "All good over here"
 ]
 
+# Furniture spots personas can use (positions are where a persona stands)
+DESK_SPOTS = [(750, 215), (705, 215), (795, 215)]  # In front of the monitor
+SOFA_SPOTS = [(305, 150), (365, 150)]               # Sofa cushions
+
+# Behaviour thresholds (seconds since an app last had focus)
+SOFA_AFTER_SECONDS = 3 * 60     # Idle apps go and sit on the sofa
+NAP_AFTER_SECONDS = 15 * 60     # Long-idle apps doze off
+RETURN_GREETING_AFTER_SECONDS = 10 * 60  # "You're back!" when refocused after this long
+BEHAVIOR_UPDATE_INTERVAL = 0.5  # How often to re-check where personas should be
+
+# Chance an idle persona says something about its own usage instead of a stock line
+CONTEXT_SPEECH_CHANCE = 0.6
+
+# Persona details card (opened by clicking a persona)
+CARD_WIDTH = 260
+CARD_HEIGHT = 196
+CARD_BORDER_COLOR = (100, 140, 180)
+CARD_TITLE_COLOR = (40, 60, 80)
+CARD_LABEL_COLOR = (120, 130, 140)
+CARD_VALUE_COLOR = (40, 50, 60)
+CARD_BUTTON_COLOR = (70, 120, 180)
+CARD_BUTTON_HOVER_COLOR = (50, 100, 165)
+STATE_DESCRIPTIONS = {
+    'desk': ("At the desk", (220, 170, 30)),
+    'sofa': ("Resting on the sofa", (156, 40, 40)),
+    'nap': ("Napping", (90, 110, 170)),
+    'roam': ("Wandering around", (80, 150, 90)),
+}
+
 # Spawn margins
 SPAWN_MARGIN_X = 100
 SPAWN_MARGIN_TOP = 120
@@ -409,6 +439,23 @@ class PygameHouseView:
         # Persona spawn tracking
         self._persona_spawn_time: Dict[int, float] = {}  # hwnd -> spawn time
         self._speech_grace_period = 3.0  # Seconds before persona can speak after spawning
+
+        # Behaviour: where each persona is (roam, desk, sofa, nap) and who holds which spot
+        self._window_info: Dict[int, WindowInfo] = {}  # hwnd -> latest window data
+        self._persona_state: Dict[int, str] = {}  # hwnd -> behaviour state
+        self._spot_owner: Dict[tuple, int] = {}  # spot -> hwnd
+        self._last_behavior_update = 0.0
+
+        # Persona details card
+        self._selected_hwnd: Optional[int] = None
+        self._card_rect: Optional[pygame.Rect] = None
+        self._card_button_rect: Optional[pygame.Rect] = None
+        self._card_message = None  # (text, shown_at) after a failed switch
+        self._hand_cursor = False
+
+        # Speech based on usage
+        self._active_speech = set()  # hwnds currently showing their "active" line
+        self._idle_before_active: Dict[int, float] = {}  # hwnd -> idle seconds before refocus
 
         # Furniture (static, drawn once)
         self._furniture_surface = self._create_furniture()
@@ -731,15 +778,28 @@ class PygameHouseView:
         """
         return (DOOR_POS[0] + DOOR_CENTER_OFFSET[0], DOOR_POS[1] + DOOR_CENTER_OFFSET[1])
 
-    def _get_random_position(self):
-        """Get random position inside house.
+    def _get_random_position(self, for_persona=None):
+        """Get a random position inside the house, away from other personas.
+
+        Tries a few spots and keeps the one farthest from where the others
+        are standing or heading, so personas don't pile up.
+
+        Args:
+            for_persona: Persona that is moving (ignored when measuring distance)
 
         Returns:
             Tuple (x, y)
         """
-        x = random.randint(HOUSE_RECT.x + SPAWN_MARGIN_X, HOUSE_RECT.right - SPAWN_MARGIN_X)
-        y = random.randint(HOUSE_RECT.y + SPAWN_MARGIN_TOP, HOUSE_RECT.bottom - SPAWN_MARGIN_BOTTOM)
-        return (x, y)
+        others = [p.target_pos for p in self.personas if p is not for_persona]
+        best, best_dist = None, -1.0
+        for _ in range(8):
+            x = random.randint(HOUSE_RECT.x + SPAWN_MARGIN_X, HOUSE_RECT.right - SPAWN_MARGIN_X)
+            y = random.randint(HOUSE_RECT.y + SPAWN_MARGIN_TOP, HOUSE_RECT.bottom - SPAWN_MARGIN_BOTTOM)
+            spots = others + list(DESK_SPOTS) + list(SOFA_SPOTS)
+            dist = min(((x - ox) ** 2 + (y - oy) ** 2 for ox, oy in spots), default=float('inf'))
+            if dist > best_dist:
+                best, best_dist = (x, y), dist
+        return best
 
     def _get_entry_text(self):
         """Get random entry text."""
@@ -749,13 +809,80 @@ class PygameHouseView:
         """Get random exit text."""
         return random.choice(EXIT_TEXT_OPTIONS)
 
-    def _get_active_text(self):
-        """Get random active/talking text."""
+    def _get_active_text(self, hwnd=None):
+        """Get the line a persona says when its app gets focus.
+
+        Greets you if the app was ignored for a while, sometimes mentions
+        how long you've focused on it, otherwise picks a stock line.
+        """
+        window = self._window_info.get(hwnd)
+        idle_before = self._idle_before_active.get(hwnd, 0.0)
+        if window and idle_before >= RETURN_GREETING_AFTER_SECONDS:
+            gap = format_duration_words(idle_before)
+            return random.choice([
+                f"You're back! It's been {gap}.",
+                f"Missed me? It's been {gap}!",
+                f"{gap} without me? Rude!",
+            ])
+        if window and window.active_time.total_seconds() >= 30 * 60 and random.random() < 0.5:
+            focus = format_duration_words(window.active_time.total_seconds())
+            return random.choice([
+                f"{focus} of focus so far!",
+                f"We've worked together for {focus}!",
+            ])
         return random.choice(ACTIVE_TEXT_OPTIONS)
 
-    def _get_idle_text(self):
-        """Get random idle speech text for non-active personas."""
+    def _get_idle_text(self, hwnd=None):
+        """Get idle speech for a non-active persona, often about its own usage."""
+        context = self._get_context_lines(hwnd)
+        if context and random.random() < CONTEXT_SPEECH_CHANCE:
+            return random.choice(context)
         return random.choice(IDLE_TEXT_OPTIONS)
+
+    def _get_context_lines(self, hwnd):
+        """Build idle lines from real usage data and the time of day.
+
+        Args:
+            hwnd: Window handle of the persona
+
+        Returns:
+            List of candidate lines (may be empty)
+        """
+        window = self._window_info.get(hwnd)
+        if not window:
+            return []
+
+        lines = []
+        idle = window.idle_seconds
+        if idle >= 10 * 60:
+            gap = format_duration_words(idle)
+            lines += [f"Nobody's clicked me in {gap}...", f"Haven't seen you in {gap}!"]
+
+        open_for = window.total_open_time.total_seconds()
+        if open_for >= 30 * 60:
+            lines.append(f"I've been open for {format_duration_words(open_for)}!")
+
+        focus = window.active_time.total_seconds()
+        if focus >= 15 * 60:
+            lines.append(f"You've spent {format_duration_words(focus)} with me so far!")
+
+        if window.window_count > 1:
+            lines.append(f"I've got {window.window_count} windows open!")
+
+        if self._persona_state.get(hwnd) == 'sofa':
+            lines += ["This sofa is comfy...", "Might just stay here a while"]
+
+        hour = datetime.now().hour
+        if hour >= 23 or hour < 5:
+            lines.append("Shouldn't we be asleep?")
+        elif 5 <= hour < 9:
+            lines.append("Morning! Coffee first?")
+        elif 12 <= hour < 13:
+            lines.append("Lunch break soon?")
+        elif 17 <= hour < 18:
+            lines.append("Almost quitting time?")
+
+        return lines
 
     def update(self, windows: List[WindowInfo]):
         """Update view with current windows.
@@ -764,6 +891,7 @@ class PygameHouseView:
             windows: List of WindowInfo objects
         """
         current_hwnds = {w.hwnd for w in windows if w.is_visible}
+        self._window_info = {w.hwnd: w for w in windows if w.is_visible}
 
         # On initial load, queue all windows for staggered entry
         if self._initial_load and len(windows) > 0:
@@ -845,7 +973,7 @@ class PygameHouseView:
             self.all_sprites.add(persona.speech_bubble)
 
         # Set target position
-        target = self._get_random_position()
+        target = self._get_random_position(for_persona=persona)
         persona.set_target(target)
 
         # Store mapping
@@ -890,21 +1018,26 @@ class PygameHouseView:
         spawn_time = self._persona_spawn_time.get(window.hwnd, 0)
         in_grace_period = (time.time() - spawn_time) < self._speech_grace_period
 
+        # Remember how long the app sat idle, for the "you're back" greeting
+        if not window.is_active:
+            self._idle_before_active[window.hwnd] = window.idle_seconds
+
         if window.is_active and not in_grace_period:
-            # Set active speech if not already speaking (or if speaking exit text)
-            if not persona.speech_text or persona.speech_text in EXIT_TEXT_OPTIONS:
-                speech = self._get_active_text()
+            # Say the active line once per focus
+            if window.hwnd not in self._active_speech:
+                speech = self._get_active_text(window.hwnd)
                 persona.set_speech(speech)
                 if persona.speech_bubble:
                     # pygame.sprite.Group.add() is idempotent - safe to call multiple times
                     self.speech_bubbles.add(persona.speech_bubble)
                     self.all_sprites.add(persona.speech_bubble)
-        else:
-            # Only clear ACTIVE speech when window becomes inactive (preserve idle speech and exit speech)
-            if persona.speech_text and persona.speech_text in ACTIVE_TEXT_OPTIONS:
-                persona.set_speech(None)
-                if persona.speech_bubble:
-                    persona.speech_bubble.kill()
+                self._active_speech.add(window.hwnd)
+                self._speech_display_time.pop(window.hwnd, None)
+                self._idle_before_active[window.hwnd] = 0.0
+        elif not window.is_active and window.hwnd in self._active_speech:
+            # Clear the active line when the app loses focus (idle and exit speech are kept)
+            self._active_speech.discard(window.hwnd)
+            persona.set_speech(None)
 
     def _exit_persona(self, hwnd: int):
         """Start exit animation for persona.
@@ -917,6 +1050,12 @@ class PygameHouseView:
 
         self._exiting_personas.add(hwnd)
         persona = self._persona_map[hwnd]
+        self._release_spot(hwnd)
+        self._persona_state.pop(hwnd, None)
+        self._active_speech.discard(hwnd)
+        persona.is_napping = False
+        if self._selected_hwnd == hwnd:
+            self._close_card()
 
         # Set exit speech
         exit_text = self._get_exit_text()
@@ -990,15 +1129,121 @@ class PygameHouseView:
                         del self._speech_display_time[hwnd]
                     if hwnd in self._persona_spawn_time:
                         del self._persona_spawn_time[hwnd]
+                    self._idle_before_active.pop(hwnd, None)
                     logger.info("Persona removed after exit")
+
+    def _claim_spot(self, hwnd, spots):
+        """Give a persona the first free spot in a list.
+
+        Returns:
+            The spot, or None if all are taken
+        """
+        for spot in spots:
+            if spot not in self._spot_owner:
+                self._spot_owner[spot] = hwnd
+                return spot
+        return None
+
+    def _release_spot(self, hwnd):
+        """Free any spot a persona holds."""
+        for spot, owner in list(self._spot_owner.items()):
+            if owner == hwnd:
+                del self._spot_owner[spot]
+
+    def _spot_of(self, hwnd, spots):
+        """Return the spot in a list that a persona holds, if any."""
+        for spot in spots:
+            if self._spot_owner.get(spot) == hwnd:
+                return spot
+        return None
+
+    def _update_behaviors(self):
+        """Send personas to the desk, the sofa or to sleep based on app usage.
+
+        - The focused app works at the desk.
+        - Apps idle for a few minutes go sit on the sofa (while there's room).
+        - Apps idle for a long time doze off, on the sofa or where they stand.
+        - Everyone else wanders around as before.
+        """
+        now = time.time()
+        if now - self._last_behavior_update < BEHAVIOR_UPDATE_INTERVAL:
+            return
+        self._last_behavior_update = now
+
+        for hwnd, persona in list(self._persona_map.items()):
+            if hwnd in self._exiting_personas:
+                continue
+            window = self._window_info.get(hwnd)
+            if window is None:
+                continue
+            current = self._persona_state.get(hwnd)
+            # Let a newcomer finish walking in from the door first
+            if current is None and persona.is_moving:
+                continue
+
+            if window.is_active:
+                desired = 'desk'
+            elif window.idle_seconds >= NAP_AFTER_SECONDS:
+                desired = 'nap'
+            elif window.idle_seconds >= SOFA_AFTER_SECONDS:
+                desired = 'sofa'
+            else:
+                desired = 'roam'
+
+            if desired == current:
+                continue
+
+            if desired == 'desk':
+                self._release_spot(hwnd)
+                spot = self._claim_spot(hwnd, DESK_SPOTS)
+                if spot:
+                    persona.set_target(spot)
+                    self._persona_state[hwnd] = 'desk'
+                elif current != 'roam':
+                    # Desk is full: keep wandering until a spot frees up
+                    self._persona_state[hwnd] = 'roam'
+                    persona.set_target(self._get_random_position(for_persona=persona))
+
+            elif desired == 'sofa':
+                if current in (None, 'roam'):
+                    spot = self._claim_spot(hwnd, SOFA_SPOTS)
+                    if spot:
+                        persona.set_target(spot)
+                        self._persona_state[hwnd] = 'sofa'
+                    else:
+                        # Sofa is full: keep wandering and try again later
+                        self._persona_state[hwnd] = 'roam'
+                else:
+                    self._release_spot(hwnd)
+                    self._persona_state[hwnd] = 'roam'
+                    persona.set_target(self._get_random_position(for_persona=persona))
+
+            elif desired == 'nap':
+                # Keep a sofa seat if we have one, else try for one, else nap in place
+                if not self._spot_of(hwnd, SOFA_SPOTS):
+                    self._release_spot(hwnd)
+                    spot = self._claim_spot(hwnd, SOFA_SPOTS)
+                    if spot:
+                        persona.set_target(spot)
+                self._persona_state[hwnd] = 'nap'
+
+            else:  # roam
+                self._release_spot(hwnd)
+                if current in ('desk', 'sofa', 'nap'):
+                    persona.set_target(self._get_random_position(for_persona=persona))
+                self._persona_state[hwnd] = 'roam'
+
+            persona.is_napping = self._persona_state.get(hwnd) == 'nap'
 
     def _update_idle_wandering(self):
         """Make personas occasionally wander to random positions."""
         current_time = time.time()
 
         for hwnd, persona in list(self._persona_map.items()):
-            # Skip if exiting or currently moving
+            # Skip if exiting, moving, or busy at the desk / on the sofa / napping
             if hwnd in self._exiting_personas or persona.is_moving:
+                continue
+            if self._persona_state.get(hwnd) != 'roam':
                 continue
 
             # Check if enough time has passed since last wander
@@ -1013,7 +1258,7 @@ class PygameHouseView:
 
             if time_since_wander >= next_wander_time:
                 # Time to wander! Pick a random position
-                new_pos = self._get_random_position()
+                new_pos = self._get_random_position(for_persona=persona)
                 persona.set_target(new_pos)
                 self._last_wander_time[hwnd] = current_time
                 logger.debug(f"Persona {persona.name} wandering to new position")
@@ -1023,8 +1268,10 @@ class PygameHouseView:
         current_time = time.time()
 
         for hwnd, persona in list(self._persona_map.items()):
-            # Skip if exiting or currently active (active personas have their own speech)
+            # Skip if exiting, active (active personas have their own speech) or asleep
             if hwnd in self._exiting_personas or persona.is_active:
+                continue
+            if self._persona_state.get(hwnd) == 'nap':
                 continue
 
             # Check if enough time has passed since last idle speech
@@ -1039,7 +1286,7 @@ class PygameHouseView:
 
             if time_since_speech >= next_speech_time:
                 # Time to say something! Get random idle text
-                idle_text = self._get_idle_text()
+                idle_text = self._get_idle_text(hwnd)
                 persona.set_speech(idle_text)
                 if persona.speech_bubble:
                     if persona.speech_bubble not in self.all_sprites:
@@ -1261,6 +1508,185 @@ class PygameHouseView:
 
             y_offset += line_height
 
+    def _persona_at(self, pos):
+        """Find the persona under a screen position.
+
+        Args:
+            pos: Mouse position (x, y)
+
+        Returns:
+            hwnd of the closest persona under the point, or None
+        """
+        best, best_dist = None, None
+        for hwnd, persona in self._persona_map.items():
+            if hwnd in self._exiting_personas:
+                continue
+            # Hit box covers the character and its name label
+            dx = pos[0] - persona.pos[0]
+            dy = pos[1] - persona.pos[1]
+            if abs(dx) <= 28 and -45 <= dy <= 25:
+                dist = dx * dx + (dy + 10) ** 2
+                if best_dist is None or dist < best_dist:
+                    best, best_dist = hwnd, dist
+        return best
+
+    def _open_card(self, hwnd):
+        """Show the details card for a persona."""
+        self._selected_hwnd = hwnd
+        self._card_message = None
+        self.sounds.play('footstep', volume=0.3)
+        logger.info(f"Opened details for {self._persona_map[hwnd].name}")
+
+    def _close_card(self):
+        """Hide the details card."""
+        self._selected_hwnd = None
+        self._card_rect = None
+        self._card_button_rect = None
+        self._card_message = None
+
+    def _switch_to_selected(self):
+        """Bring the selected persona's app to the front."""
+        hwnd = self._selected_hwnd
+        if hwnd is None:
+            return
+        name = self._persona_map[hwnd].name if hwnd in self._persona_map else hwnd
+        if self.tracker.activate_window(hwnd):
+            logger.info(f"Switched to {name}")
+        else:
+            self._card_message = ("Couldn't switch to this app", time.time())
+            logger.info(f"Could not switch to {name}")
+
+    def _handle_card_click(self, mouse_pos):
+        """Handle a click while the card is open.
+
+        Returns:
+            True if the click was used by the card
+        """
+        if self._selected_hwnd is None:
+            return False
+        if self._card_button_rect and self._card_button_rect.collidepoint(mouse_pos):
+            self._switch_to_selected()
+            return True
+        if self._card_rect and self._card_rect.collidepoint(mouse_pos):
+            return True
+        clicked = self._persona_at(mouse_pos)
+        self._close_card()
+        # Clicking another persona switches the card to it
+        if clicked is not None:
+            self._open_card(clicked)
+            return True
+        return False
+
+    def _update_cursor(self, mouse_pos):
+        """Show a hand cursor over clickable personas and the card button."""
+        over = (self._persona_at(mouse_pos) is not None and not self.show_stats) or (
+            self._card_button_rect is not None and self._card_button_rect.collidepoint(mouse_pos))
+        if over != self._hand_cursor:
+            self._hand_cursor = over
+            try:
+                pygame.mouse.set_cursor(pygame.SYSTEM_CURSOR_HAND if over else pygame.SYSTEM_CURSOR_ARROW)
+            except Exception:
+                pass  # Some platforms don't support system cursors
+
+    def _draw_selection_ring(self):
+        """Draw a ring at the feet of the selected persona."""
+        persona = self._persona_map.get(self._selected_hwnd)
+        if persona is None:
+            return
+        pulse = (math.sin(time.time() * 4) + 1) / 2
+        ring = pygame.Surface((70, 24), pygame.SRCALPHA)
+        pygame.draw.ellipse(ring, (70, 120, 180, int(120 + 100 * pulse)), ring.get_rect(), 3)
+        self.screen.blit(ring, ring.get_rect(center=(persona.pos[0], persona.pos[1] + 32)))
+
+    def _draw_persona_card(self):
+        """Draw the details card for the selected persona."""
+        hwnd = self._selected_hwnd
+        persona = self._persona_map.get(hwnd)
+        window = self._window_info.get(hwnd)
+        if persona is None or window is None or hwnd in self._exiting_personas:
+            self._close_card()
+            return
+
+        # Place the card beside the persona, kept on screen and above the buttons
+        x = persona.pos[0] + 45
+        if x + CARD_WIDTH > SCREEN_WIDTH - 10:
+            x = persona.pos[0] - 45 - CARD_WIDTH
+        y = persona.pos[1] - CARD_HEIGHT // 2
+        y = max(10, min(y, SCREEN_HEIGHT - CARD_HEIGHT - 80))
+        card = pygame.Rect(int(x), int(y), CARD_WIDTH, CARD_HEIGHT)
+        self._card_rect = card
+
+        # Shadow, background, border
+        shadow = pygame.Surface(card.size, pygame.SRCALPHA)
+        pygame.draw.rect(shadow, (0, 0, 0, 70), shadow.get_rect(), border_radius=14)
+        self.screen.blit(shadow, (card.x + 5, card.y + 5))
+        pygame.draw.rect(self.screen, (255, 255, 255), card, border_radius=14)
+        pygame.draw.rect(self.screen, CARD_BORDER_COLOR, card, 3, border_radius=14)
+
+        pad = 16
+        title_font = pygame.font.Font(None, 30)
+        small_font = pygame.font.Font(None, 20)
+        row_font = pygame.font.Font(None, 21)
+
+        # Name and app
+        title = title_font.render(persona.name, True, CARD_TITLE_COLOR)
+        self.screen.blit(title, (card.x + pad, card.y + 14))
+        app_line = window.process_name
+        if window.window_count > 1:
+            app_line += f"  \u00b7  {window.window_count} windows"
+        self.screen.blit(small_font.render(app_line, True, CARD_LABEL_COLOR), (card.x + pad, card.y + 38))
+
+        # Status with a colored dot
+        state = self._persona_state.get(hwnd, 'roam')
+        status_text, status_color = STATE_DESCRIPTIONS.get(state, STATE_DESCRIPTIONS['roam'])
+        if window.is_active:
+            status_text, status_color = "Focused right now", (220, 170, 30)
+        pygame.draw.circle(self.screen, status_color, (card.x + pad + 5, card.y + 64), 5)
+        self.screen.blit(row_font.render(status_text, True, CARD_VALUE_COLOR), (card.x + pad + 16, card.y + 57))
+
+        # Usage rows
+        open_s = window.total_open_time.total_seconds()
+        focus_pct = int(100 * window.active_time.total_seconds() / open_s) if open_s > 0 else 0
+        if window.is_active:
+            last_used = "now"
+        elif window.idle_seconds < 60:
+            last_used = "just now"
+        else:
+            last_used = f"{format_duration_words(window.idle_seconds)} ago"
+        rows = [
+            ("Open for", format_timedelta(window.total_open_time)),
+            ("Focused for", f"{format_timedelta(window.active_time)} ({focus_pct}%)"),
+            ("Last used", last_used),
+        ]
+        if window.title and window.title != window.process_name:
+            rows.append(("Window", window.title))
+        row_y = card.y + 82
+        for label, value in rows:
+            self.screen.blit(row_font.render(label, True, CARD_LABEL_COLOR), (card.x + pad, row_y))
+            value_surf = row_font.render(value, True, CARD_VALUE_COLOR)
+            max_w = CARD_WIDTH - 2 * pad - 100
+            if value_surf.get_width() > max_w:
+                # Trim long window titles to fit
+                while value and row_font.size(value + "...")[0] > max_w:
+                    value = value[:-1]
+                value_surf = row_font.render(value + "...", True, CARD_VALUE_COLOR)
+            self.screen.blit(value_surf, (card.x + pad + 100, row_y))
+            row_y += 20
+
+        # "Switch to" button, or a message if switching failed
+        button = pygame.Rect(card.x + pad, card.bottom - 42, CARD_WIDTH - 2 * pad, 30)
+        self._card_button_rect = button
+        if self._card_message and time.time() - self._card_message[1] < 2.5:
+            label, color = self._card_message[0], (170, 170, 170)
+        else:
+            self._card_message = None
+            hover = button.collidepoint(pygame.mouse.get_pos())
+            label = f"Switch to {window.process_name}"
+            color = CARD_BUTTON_HOVER_COLOR if hover else CARD_BUTTON_COLOR
+        pygame.draw.rect(self.screen, color, button, border_radius=8)
+        label_surf = row_font.render(label, True, (255, 255, 255))
+        self.screen.blit(label_surf, label_surf.get_rect(center=button.center))
+
     def render(self):
         """Render the scene."""
         # Background
@@ -1272,11 +1698,19 @@ class PygameHouseView:
         # Furniture (static layer)
         self.screen.blit(self._furniture_surface, (0, 0))
 
+        # Ring under the selected persona
+        if self._selected_hwnd is not None:
+            self._draw_selection_ring()
+
         # All sprites (door, personas, speech bubbles)
         self.all_sprites.draw(self.screen)
 
         # Particles (on top)
         self.particles.draw(self.screen)
+
+        # Persona details card
+        if self._selected_hwnd is not None:
+            self._draw_persona_card()
 
         # UI elements
         self.mute_button.draw(self.screen)
@@ -1303,11 +1737,15 @@ class PygameHouseView:
                         running = False
                 elif event.type == pygame.MOUSEBUTTONDOWN:
                     if event.button == 1:  # Left click
-                        mouse_pos = pygame.mouse.get_pos()
+                        mouse_pos = event.pos
 
                         # Check if stats overlay is showing - close it on any click
                         if self.show_stats:
                             self.show_stats = False
+                            continue
+
+                        # Details card: switch button, clicks inside, or close
+                        if self._handle_card_click(mouse_pos):
                             continue
 
                         # Check stats button
@@ -1328,12 +1766,19 @@ class PygameHouseView:
                             self.always_on_top_button.toggle()
                             set_window_always_on_top(self.always_on_top_button.is_pinned)
                             logger.info(f"Always on top {'enabled' if self.always_on_top_button.is_pinned else 'disabled'}")
+                            continue
+
+                        # Click a persona to see its details
+                        clicked = self._persona_at(mouse_pos)
+                        if clicked is not None:
+                            self._open_card(clicked)
 
             # Update button hover states
             mouse_pos = pygame.mouse.get_pos()
             self.mute_button.update(mouse_pos)
             self.stats_button.update(mouse_pos)
             self.always_on_top_button.update(mouse_pos)
+            self._update_cursor(mouse_pos)
 
             # Get latest window data
             windows = self.tracker.get_all_windows()
@@ -1360,6 +1805,9 @@ class PygameHouseView:
 
             # Remove exited personas
             self._remove_exited_personas()
+
+            # Desk / sofa / nap behaviour
+            self._update_behaviors()
 
             # Update idle wandering
             self._update_idle_wandering()

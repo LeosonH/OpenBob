@@ -14,7 +14,7 @@ try:
         kCGWindowListExcludeDesktopElements,
         kCGNullWindowID
     )
-    from AppKit import NSWorkspace
+    from AppKit import NSWorkspace, NSRunningApplication, NSApplicationActivateAllWindows
     MACOS_AVAILABLE = True
 except ImportError:
     MACOS_AVAILABLE = False
@@ -135,7 +135,8 @@ class MacOSWindowTracker(WindowTrackerBase):
                     title=title,
                     process_name=owner,
                     is_active=is_active,
-                    is_visible=True
+                    is_visible=True,
+                    pid=owner_pid
                 )
                 windows.append(window_info)
                 if not self._has_title_access:
@@ -145,6 +146,19 @@ class MacOSWindowTracker(WindowTrackerBase):
             logger.error(f"Error enumerating windows on macOS: {e}")
 
         return windows
+
+    def activate_window(self, window) -> bool:
+        """Bring the window's app to the front (macOS activates whole apps)."""
+        if not MACOS_AVAILABLE or not window.pid:
+            return False
+        try:
+            app = NSRunningApplication.runningApplicationWithProcessIdentifier_(window.pid)
+            if app is None:
+                return False
+            return bool(app.activateWithOptions_(NSApplicationActivateAllWindows))
+        except Exception as e:
+            logger.warning(f"Could not activate {window.process_name}: {e}")
+            return False
 
     def get_active_window_handle(self) -> Optional[int]:
         """Get the currently active window handle.

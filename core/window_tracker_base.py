@@ -25,6 +25,17 @@ class WindowTrackerBase(ABC):
         """
         pass
 
+    def activate_window(self, window) -> bool:
+        """Bring a window's app to the front.
+
+        Args:
+            window: WindowInfo of the window to activate
+
+        Returns:
+            True if the request was made, False if unsupported or it failed
+        """
+        return False
+
     @abstractmethod
     def is_supported(self) -> bool:
         """Check if this platform is supported.
