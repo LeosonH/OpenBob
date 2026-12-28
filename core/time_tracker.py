@@ -5,8 +5,13 @@ import time
 from datetime import datetime
 from typing import Dict, List, Optional
 
-from config import WINDOW_ENUMERATION_INTERVAL, TRACKING_THREAD_NAME, DAEMON_THREAD
+from config import (
+    AWAY_AFTER_SECONDS, DAEMON_THREAD, MAX_TRACKING_GAP_SECONDS,
+    STATS_SAVE_INTERVAL, TRACKING_THREAD_NAME, WINDOW_ENUMERATION_INTERVAL
+)
 from core.data_models import WindowInfo
+from core.personification import get_app_name
+from core.stats_store import StatsStore
 from core.window_tracker_factory import create_window_tracker
 
 logger = logging.getLogger(__name__)
@@ -15,11 +20,12 @@ logger = logging.getLogger(__name__)
 class TimeTracker:
     """Central tracking class for managing window time tracking."""
 
-    def __init__(self, simulation_mode: bool = False):
+    def __init__(self, simulation_mode: bool = False, stats: Optional[StatsStore] = None):
         """Initialize the TimeTracker.
 
         Args:
             simulation_mode: If True, use simulation instead of real window tracking
+            stats: Where to save daily totals (None = don't save any)
         """
         self._windows: Dict[int, WindowInfo] = {}
         self._lock = threading.Lock()
@@ -29,6 +35,8 @@ class TimeTracker:
         self._simulation_mode = simulation_mode
         self._simulation = None
         self._window_tracker = None
+        self.stats = stats
+        self._last_stats_save = time.time()
 
         if simulation_mode:
             from core.simulation import HouseSimulation
@@ -67,6 +75,8 @@ class TimeTracker:
         self._running = False
         if self._thread:
             self._thread.join(timeout=2.0)
+        if self.stats:
+            self.stats.save()
         logger.info("TimeTracker stopped")
 
     def clear(self):
@@ -96,22 +106,46 @@ class TimeTracker:
         with self._lock:
             return self._windows.get(hwnd)
 
-    def activate_window(self, hwnd: int) -> bool:
-        """Bring a tracked window's app to the front.
+    def activate_window(self, hwnd: int, force: bool = False) -> bool:
+        """Ask the system to bring a tracked window's app to the front.
 
         Args:
             hwnd: Window handle
+            force: Use a stronger method, for when a first request had no effect
 
         Returns:
-            True if the request was made
+            True if the request was made (check is_frontmost() for the result)
         """
-        if self._window_tracker is None:
+        window = self.get_window(hwnd)
+        if self._window_tracker is None or window is None:
             return False
-        with self._lock:
-            window = self._windows.get(hwnd)
-        if window is None:
-            return False
-        return self._window_tracker.activate_window(window)
+        return self._window_tracker.activate_window(window, force)
+
+    def is_frontmost(self, hwnd: int) -> Optional[bool]:
+        """Check whether a tracked window's app is in front (None if unknown)."""
+        window = self.get_window(hwnd)
+        if self._window_tracker is None or window is None:
+            return None
+        return self._window_tracker.is_frontmost(window)
+
+    def _get_focus_interval(self, interval: float) -> float:
+        """Get how much of an awake interval counts as focus time.
+
+        Returns:
+            The interval, or 0 if nobody is using the computer
+        """
+        if self._window_tracker and self._window_tracker.seconds_since_input() >= AWAY_AFTER_SECONDS:
+            return 0.0
+        return interval
+
+    def _record_stats(self, windows: List[WindowInfo], open_interval: float, focus_interval: float):
+        """Add a polling interval to today's saved totals, once per app."""
+        apps: Dict[str, bool] = {}  # app name -> has focus
+        for window in windows:
+            app = get_app_name(window.process_name)
+            apps[app] = apps.get(app, False) or window.is_active
+        for app, is_active in apps.items():
+            self.stats.record(app, open_interval, focus_interval if is_active else 0.0)
 
     def is_running(self) -> bool:
         """Check if the tracker is currently running.
@@ -135,6 +169,10 @@ class TimeTracker:
                 # Update window tracking
                 self._update_windows(interval)
 
+                if self.stats and current_time - self._last_stats_save >= STATS_SAVE_INTERVAL:
+                    self._last_stats_save = current_time
+                    self.stats.save()
+
                 # Sleep until next cycle
                 time.sleep(WINDOW_ENUMERATION_INTERVAL)
 
@@ -150,6 +188,12 @@ class TimeTracker:
         Args:
             interval: Time interval in seconds since last update
         """
+        # A long gap (or a clock change) means the computer slept: don't count it
+        if not 0 <= interval <= MAX_TRACKING_GAP_SECONDS:
+            interval = 0.0
+        open_interval = interval
+        interval = self._get_focus_interval(interval)
+
         # Get current windows from platform-specific tracker or simulation
         if self._simulation_mode and self._simulation:
             current_windows, active_hwnd = self._simulation.update()
@@ -159,6 +203,8 @@ class TimeTracker:
             # Use platform-specific window tracker
             windows = self._window_tracker.enumerate_windows()
             current_windows_list = windows
+            if self.stats:
+                self._record_stats(windows, open_interval, interval)
             active_hwnd = self._window_tracker.get_active_window_handle()
 
         # Get set of current window handles
@@ -207,6 +253,7 @@ class TimeTracker:
                         existing.is_visible = window_info.is_visible
                         existing.is_active = is_currently_active
                         existing.window_count = window_info.window_count
+                        existing.on_screen = window_info.on_screen
                     else:
                         # Add new window
                         window_info.first_seen = datetime.now()

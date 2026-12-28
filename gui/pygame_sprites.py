@@ -2,6 +2,7 @@
 import pygame
 import random
 import math
+from gui.fonts import get_font, render_text
 from gui.sprite_loader import CharacterSpriteManager
 
 
@@ -20,7 +21,14 @@ class Persona(pygame.sprite.Sprite):
         """
         cls._sprite_manager = CharacterSpriteManager(sprite_sheet_path, scale=3.0)
 
-    def __init__(self, emoji, name, pos, speech_text=None):
+    @classmethod
+    def get_character_sprite(cls, app_name):
+        """Get an app's character sprite (None if the sprite sheet isn't loaded)."""
+        if cls._sprite_manager is None:
+            return None
+        return cls._sprite_manager.get_character(app_name)['idle']
+
+    def __init__(self, emoji, name, pos, speech_text=None, app_name=None):
         """Initialize persona sprite.
 
         Args:
@@ -28,6 +36,7 @@ class Persona(pygame.sprite.Sprite):
             name: Persona name
             pos: Starting position (x, y)
             speech_text: Optional speech bubble text
+            app_name: App this persona stands for (decides its character)
         """
         super().__init__()
         self.emoji = emoji  # Keep for backwards compatibility
@@ -37,7 +46,7 @@ class Persona(pygame.sprite.Sprite):
 
         # Get character sprite from manager
         if self._sprite_manager:
-            self.character_data = self._sprite_manager.get_next_character()
+            self.character_data = self._sprite_manager.get_character(app_name or name)
             # Store the single sprite for this character (no animation to prevent blinking)
             self.character_sprite = self.character_data['idle']
             self.use_sprites = True
@@ -85,7 +94,6 @@ class Persona(pygame.sprite.Sprite):
 
         # Napping (long-idle apps doze off and show floating "z"s)
         self.is_napping = False
-        self._zzz_font = None
 
         self.render()
 
@@ -143,7 +151,7 @@ class Persona(pygame.sprite.Sprite):
                 try:
                     self._emoji_font_cache[font_size] = pygame.font.SysFont('segoeuiemoji,applesymbolsbook,notocoloremoji', font_size)
                 except:
-                    self._emoji_font_cache[font_size] = pygame.font.Font(None, font_size)
+                    self._emoji_font_cache[font_size] = get_font(font_size)
 
             font = self._emoji_font_cache[font_size]
             emoji_surf = font.render(self.emoji, True, (0, 0, 0))
@@ -162,7 +170,7 @@ class Persona(pygame.sprite.Sprite):
 
         # Draw name (cached since it never changes)
         if self._name_surface_cache is None:
-            font_name = pygame.font.Font(None, 16)
+            font_name = get_font(16)
             text_surf = font_name.render(self.name, True, (50, 50, 50))
             # Light pill behind the name so it stays readable on the rug and sofa
             pill = pygame.Surface((text_surf.get_width() + 8, text_surf.get_height() + 2), pygame.SRCALPHA)
@@ -184,7 +192,7 @@ class Persona(pygame.sprite.Sprite):
     def _draw_window_badge(self):
         """Draw a notification-style badge with the window count at the top right."""
         if self._badge_cache is None or self._badge_cache_count != self.window_count:
-            font = pygame.font.Font(None, 17)
+            font = get_font(17)
             text = str(self.window_count) if self.window_count < 100 else "99+"
             text_surf = font.render(text, True, (255, 255, 255))
             height = 18
@@ -200,13 +208,11 @@ class Persona(pygame.sprite.Sprite):
 
     def _draw_zzz(self):
         """Draw "z"s drifting up from a napping persona's head."""
-        if self._zzz_font is None:
-            self._zzz_font = pygame.font.Font(None, 22)
         for i in range(3):
             # Each z rises and fades on a staggered 3-second loop
             phase = (self.bob_time / 9.0 + i / 3.0) % 1.0
             alpha = int(255 * (1.0 - phase))
-            z_surf = self._zzz_font.render("z" if i % 2 == 0 else "Z", True, (70, 90, 160))
+            z_surf = render_text("z" if i % 2 == 0 else "Z", 22, (70, 90, 160))
             z_surf.set_alpha(alpha)
             x = 30 - i * 6 + math.sin(phase * math.pi * 2) * 3
             y = 18 - phase * 18
@@ -343,7 +349,7 @@ class SpeechBubble(pygame.sprite.Sprite):
     def render(self):
         """Render the speech bubble."""
         # Create text surface
-        font = pygame.font.Font(None, 20)
+        font = get_font(20)
         text_surf = font.render(self.text, True, (0, 0, 0))
 
         # Calculate bubble size

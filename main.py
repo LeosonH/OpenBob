@@ -3,6 +3,7 @@ import sys
 import logging
 
 from utils.logger import setup_logging
+from core.stats_store import StatsStore
 from core.time_tracker import TimeTracker
 from core.personification import PersonificationManager
 from core.window_tracker_factory import get_supported_platforms
@@ -38,7 +39,7 @@ def main():
 
     # Create tracker and personification manager
     try:
-        tracker = TimeTracker()
+        tracker = TimeTracker(stats=StatsStore())
         personification_manager = PersonificationManager()
     except RuntimeError as e:
         print(f"ERROR: Failed to initialize tracker: {e}")

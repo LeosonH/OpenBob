@@ -1,10 +1,14 @@
 """Configuration constants for the Window Tracker application."""
 
 # Application version
-VERSION = "0.1.1"
+VERSION = "0.2.0"
 
 # Polling intervals (seconds)
 WINDOW_ENUMERATION_INTERVAL = 1.0
+
+# Focus time
+AWAY_AFTER_SECONDS = 5 * 60  # Stop counting focus after this long without keyboard/mouse input
+MAX_TRACKING_GAP_SECONDS = 10.0  # Longer gaps between polls mean the computer was asleep
 
 # Window filtering settings
 EXCLUDED_WINDOW_CLASSES = [
@@ -35,6 +39,12 @@ LOG_FORMAT = '%(asctime)s - %(name)s - %(levelname)s - %(message)s'
 # Threading
 TRACKING_THREAD_NAME = 'WindowTrackerThread'
 DAEMON_THREAD = True
+
+# Saved stats
+STATS_SAVE_INTERVAL = 60.0  # Seconds between saves (also saved on exit)
+
+# Dim the house in the evening and turn on the desk lamp
+DAY_NIGHT_CYCLE = True
 
 # Window behavior
 ALWAYS_ON_TOP = False  # Set to True to keep window always on top

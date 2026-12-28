@@ -20,6 +20,7 @@ class WindowInfo:
     window_count: int = 1  # Windows merged into this entry (macOS without titles)
     last_active: Optional[datetime] = None  # Last time this window had focus
     pid: Optional[int] = None  # Owning process ID, where the platform provides it
+    on_screen: bool = True  # False when the app is running but shows no window here
 
     def update_times(self, interval: float, is_currently_active: bool):
         """Update time tracking for this window.

@@ -1,7 +1,18 @@
 """Sprite sheet loader for character sprites."""
+import hashlib
+
 import pygame
-import random
-from pathlib import Path
+
+# Pieces of the Kenney sheet that characters are dressed from, as (column, row)
+BODIES = [(col, row) for row in range(3) for col in range(2)] + [(0, 3)]
+TROUSERS = [(3, row) for row in (0, 1, 2, 3, 5, 6, 7, 8)]
+SHIRTS = [(col, row) for row in range(10) for col in range(6, 18)]
+HAIR = ([(col, row) for row in (0, 1, 4, 5) for col in range(19, 27)]
+        + [(col, row) for row in (8, 9) for col in range(19, 23)])
+BEARDS = [(19, 3), (21, 3), (23, 3), (25, 3), (19, 7), (21, 7), (23, 7), (19, 11), (21, 11)]
+HATS = [(col, row) for row in (0, 1, 2, 3, 4, 5, 6, 7, 8) for col in range(28, 32)]
+HAT_CHANCE = 30    # Percent of apps that wear a hat instead of showing hair
+BEARD_CHANCE = 20  # Percent of apps with a beard
 
 
 class SpriteSheet:
@@ -82,66 +93,41 @@ class CharacterSpriteManager:
         )
         self.scale = scale
 
-        # Pre-load diverse character sprites and validate they're not blank
-        self.character_pool = []
-        rows_to_use = min(12, self.sprite_sheet.rows)  # Use up to 12 rows
+        self._characters = {}  # app name -> character
 
-        for row in range(rows_to_use):
-            # Each row typically has the same character in different states
-            # We'll use the first sprite (idle/standing) from each row
-            sprite = self.sprite_sheet.get_sprite(0, row, scale)
+    def get_character(self, app_name):
+        """Get an app's character: the same one every time, on every launch.
 
-            # Validate sprite is not blank (check if it has non-transparent pixels)
-            if self._is_valid_sprite(sprite):
-                self.character_pool.append({
-                    'idle': sprite,
-                    'row': row,
-                })
-
-        if not self.character_pool:
-            raise ValueError("No valid character sprites found in sprite sheet")
-
-        # Shuffle for variety
-        random.shuffle(self.character_pool)
-        self.next_character_index = 0
-
-    def _is_valid_sprite(self, sprite):
-        """Check if sprite has visible pixels.
+        The app's name decides the skin, clothes, hair and hat, so characters
+        are recognizable without having to remember who got which.
 
         Args:
-            sprite: pygame.Surface to validate
+            app_name: App name, like "Slack"
 
         Returns:
-            bool: True if sprite has non-transparent pixels
+            Dict with the 'idle' sprite
         """
-        # Check a few sample pixels to see if sprite has content
-        w, h = sprite.get_size()
-        sample_points = [
-            (w // 2, h // 2),  # Center
-            (w // 4, h // 2),  # Left-center
-            (3 * w // 4, h // 2),  # Right-center
-            (w // 2, h // 4),  # Top-center
-            (w // 2, 3 * h // 4),  # Bottom-center
-        ]
+        if app_name not in self._characters:
+            digest = hashlib.sha256(app_name.lower().encode('utf-8')).digest()
 
-        for x, y in sample_points:
-            if 0 <= x < w and 0 <= y < h:
-                pixel = sprite.get_at((x, y))
-                # Check if pixel has some alpha (not fully transparent)
-                if pixel.a > 50:  # Threshold for "visible"
-                    return True
+            def pick(options, byte):
+                value = int.from_bytes(digest[byte:byte + 2], 'big')
+                return options[value % len(options)]
 
-        return False
+            layers = [pick(BODIES, 0), pick(TROUSERS, 2), pick(SHIRTS, 4)]
+            if pick(range(100), 6) < HAT_CHANCE:
+                layers.append(pick(HATS, 8))
+            else:
+                layers.append(pick(HAIR, 10))
+            if pick(range(100), 12) < BEARD_CHANCE:
+                layers.append(pick(BEARDS, 14))
 
-    def get_next_character(self):
-        """Get the next character sprite from the pool.
-
-        Returns:
-            Dict with 'idle' sprite and 'row' index
-        """
-        character = self.character_pool[self.next_character_index]
-        self.next_character_index = (self.next_character_index + 1) % len(self.character_pool)
-        return character
+            size = int(16 * self.scale)
+            sprite = pygame.Surface((size, size), pygame.SRCALPHA)
+            for col, row in layers:
+                sprite.blit(self.sprite_sheet.get_sprite(col, row, self.scale), (0, 0))
+            self._characters[app_name] = {'idle': sprite}
+        return self._characters[app_name]
 
     def get_walking_frames(self, character_row, scale=None):
         """Get walking animation frames for a character.

@@ -8,11 +8,13 @@ from typing import Dict, List, Optional
 import logging
 
 from core.data_models import WindowInfo
-from core.personification import PersonificationManager
+from core.personification import PersonificationManager, get_app_name
+from gui.daylight import create_light_map, get_darkness
+from gui.fonts import get_font, render_text
 from gui.pygame_sprites import Persona, Door, SpeechBubble
 from gui.pygame_particles import ParticleSystem
 from gui.pygame_sounds import SoundManager
-from config import ALWAYS_ON_TOP
+from config import ALWAYS_ON_TOP, DAY_NIGHT_CYCLE
 from utils.formatters import format_timedelta, format_duration_words
 from datetime import datetime, timedelta
 import platform
@@ -70,8 +72,7 @@ class Button:
             text: Label text
             color: Text color
         """
-        label_font = pygame.font.Font(None, 18)
-        label_surf = label_font.render(text, True, color)
+        label_surf = render_text(text, 18, color)
         label_rect = label_surf.get_rect(center=(self.rect.centerx, self.rect.bottom + 12))
         screen.blit(label_surf, label_rect)
 
@@ -333,6 +334,10 @@ BEHAVIOR_UPDATE_INTERVAL = 0.5  # How often to re-check where personas should be
 # Chance an idle persona says something about its own usage instead of a stock line
 CONTEXT_SPEECH_CHANCE = 0.6
 
+# "Switch to" timing (seconds)
+SWITCH_RETRY_AFTER = 0.7   # Try the stronger method if the app isn't in front by now
+SWITCH_GIVE_UP_AFTER = 2.5  # Then tell the user it didn't work
+
 # Persona details card (opened by clicking a persona)
 CARD_WIDTH = 260
 CARD_HEIGHT = 196
@@ -369,6 +374,16 @@ MUTE_BUTTON_POS = (SCREEN_WIDTH - 60, SCREEN_HEIGHT - 60)
 # Stats button settings
 STATS_BUTTON_SIZE = 40
 STATS_BUTTON_POS = (60, SCREEN_HEIGHT - 60)
+
+# Stats panel periods: (label, days of saved totals, or None for this session)
+STATS_PERIODS = [("Today", 1), ("Last 7 days", 7), ("This session", None)]
+STATS_MAX_ROWS = 8
+
+# Area the day/night light falls on (the house and its wallpaper)
+LIT_RECT = pygame.Rect(HOUSE_RECT.x - 10, HOUSE_RECT.y - 40, HOUSE_RECT.width + 20, HOUSE_RECT.height + 50)
+LAMP_POS = (792, 182)
+MONITOR_POS = (750, 170)
+LIGHT_UPDATE_INTERVAL = 10.0  # Seconds between checks of the time of day
 
 # Always on top button settings
 ALWAYS_ON_TOP_BUTTON_SIZE = 40
@@ -451,14 +466,20 @@ class PygameHouseView:
         self._card_rect: Optional[pygame.Rect] = None
         self._card_button_rect: Optional[pygame.Rect] = None
         self._card_message = None  # (text, shown_at) after a failed switch
+        self._pending_switch = None  # Switch request waiting to be confirmed
         self._hand_cursor = False
 
         # Speech based on usage
         self._active_speech = set()  # hwnds currently showing their "active" line
         self._idle_before_active: Dict[int, float] = {}  # hwnd -> idle seconds before refocus
 
-        # Furniture (static, drawn once)
-        self._furniture_surface = self._create_furniture()
+        # House and furniture (static, drawn once)
+        self._background_surface = self._create_background()
+
+        # Day and night
+        self._darkness = 0.0
+        self._light_map = None
+        self._last_light_update = 0.0
 
         # Particle system
         self.particles = ParticleSystem()
@@ -470,15 +491,14 @@ class PygameHouseView:
         # Door sound tracking
         self._door_was_open = False
 
-        # FPS display cache
-        self._fps_font = pygame.font.Font(None, FPS_FONT_SIZE)
-
         # Mute button
         self.mute_button = MuteButton(MUTE_BUTTON_POS, MUTE_BUTTON_SIZE)
 
         # Stats button and overlay
         self.stats_button = StatsButton(STATS_BUTTON_POS, STATS_BUTTON_SIZE)
         self.show_stats = False
+        self._stats_period = 0 if getattr(tracker, 'stats', None) else len(STATS_PERIODS) - 1
+        self._stats_tab_rects = []
 
         # Always on top button
         self.always_on_top_button = AlwaysOnTopButton(ALWAYS_ON_TOP_BUTTON_POS, ALWAYS_ON_TOP_BUTTON_SIZE)
@@ -674,8 +694,27 @@ class PygameHouseView:
 
         return surface
 
-    def _draw_house(self):
-        """Draw the house background with pixel art style."""
+    def _create_background(self):
+        """Draw everything that never moves (floor, walls, furniture) once.
+
+        Returns:
+            Surface to copy to the screen each frame
+        """
+        # No alpha channel: on macOS the window surface has one, and copying a
+        # background with alpha 0 into it breaks transparency for everything
+        # drawn on top.
+        surface = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), 0, 32, (0xFF0000, 0xFF00, 0xFF, 0))
+        surface.fill(BACKGROUND_COLOR)
+        self._draw_house(surface)
+        surface.blit(self._create_furniture(), (0, 0))
+        return surface
+
+    def _draw_house(self, surface):
+        """Draw the house background with pixel art style.
+
+        Args:
+            surface: Surface to draw on
+        """
         # Pixel art color palette for floor
         FLOOR_BASE = (210, 180, 140)
         FLOOR_LIGHT = (230, 200, 160)
@@ -689,19 +728,19 @@ class PygameHouseView:
         shadow_rect = HOUSE_RECT.copy()
         shadow_rect.x += 5
         shadow_rect.y += 5
-        pygame.draw.rect(self.screen, SHADOW, shadow_rect)
+        pygame.draw.rect(surface, SHADOW, shadow_rect)
 
         # Wall background (subtle wallpaper effect)
         wall_rect = pygame.Rect(HOUSE_RECT.x - 10, HOUSE_RECT.y - 40,
                                 HOUSE_RECT.width + 20, HOUSE_RECT.height + 50)
-        pygame.draw.rect(self.screen, WALL_BASE, wall_rect)
+        pygame.draw.rect(surface, WALL_BASE, wall_rect)
         # Wallpaper pattern (small dots)
         for wx in range(wall_rect.x + 10, wall_rect.right - 10, 20):
             for wy in range(wall_rect.y + 10, wall_rect.bottom - 10, 20):
-                pygame.draw.circle(self.screen, WALL_SHADE, (wx, wy), 2)
+                pygame.draw.circle(surface, WALL_SHADE, (wx, wy), 2)
 
         # Main floor base
-        pygame.draw.rect(self.screen, FLOOR_BASE, HOUSE_RECT)
+        pygame.draw.rect(surface, FLOOR_BASE, HOUSE_RECT)
 
         # Pixel art wood planks with detail
         plank_height = 40
@@ -725,7 +764,7 @@ class PygameHouseView:
 
                 # Draw plank
                 plank_rect = pygame.Rect(x_start, plank_y, plank_width, current_height)
-                pygame.draw.rect(self.screen, color_var, plank_rect)
+                pygame.draw.rect(surface, color_var, plank_rect)
 
                 # Wood grain lines (2-4 per plank)
                 num_grains = random.randint(2, 4)
@@ -733,12 +772,12 @@ class PygameHouseView:
                     grain_y = plank_y + random.randint(5, current_height - 5)
                     grain_length = random.randint(plank_width // 3, plank_width - 10)
                     grain_x = x_start + random.randint(5, max(5, plank_width - grain_length - 5))
-                    pygame.draw.line(self.screen, PLANK_LINE,
+                    pygame.draw.line(surface, PLANK_LINE,
                                    (grain_x, grain_y),
                                    (grain_x + grain_length, grain_y), 1)
 
                 # Plank border (darker outline)
-                pygame.draw.rect(self.screen, PLANK_LINE, plank_rect, 1)
+                pygame.draw.rect(surface, PLANK_LINE, plank_rect, 1)
 
                 x_start += plank_width
 
@@ -747,26 +786,26 @@ class PygameHouseView:
         random.seed()  # Reset random seed
 
         # Outer border (house walls)
-        pygame.draw.rect(self.screen, (40, 35, 30), HOUSE_RECT, 5)
+        pygame.draw.rect(surface, (40, 35, 30), HOUSE_RECT, 5)
 
         # Inner border highlight (pixel art depth)
         inner_border = HOUSE_RECT.copy()
         inner_border.inflate_ip(-10, -10)
-        pygame.draw.line(self.screen, FLOOR_LIGHT,
+        pygame.draw.line(surface, FLOOR_LIGHT,
                         (inner_border.left, inner_border.top),
                         (inner_border.right, inner_border.top), 2)
-        pygame.draw.line(self.screen, FLOOR_LIGHT,
+        pygame.draw.line(surface, FLOOR_LIGHT,
                         (inner_border.left, inner_border.top),
                         (inner_border.left, inner_border.bottom), 2)
 
         # Baseboard (trim along bottom)
         baseboard_rect = pygame.Rect(HOUSE_RECT.x, HOUSE_RECT.bottom - 15,
                                      HOUSE_RECT.width, 15)
-        pygame.draw.rect(self.screen, (100, 80, 60), baseboard_rect)
-        pygame.draw.rect(self.screen, (120, 100, 80),
+        pygame.draw.rect(surface, (100, 80, 60), baseboard_rect)
+        pygame.draw.rect(surface, (120, 100, 80),
                         (baseboard_rect.x + 2, baseboard_rect.y + 2,
                          baseboard_rect.width - 4, 8))
-        pygame.draw.line(self.screen, (80, 60, 40),
+        pygame.draw.line(surface, (80, 60, 40),
                         (baseboard_rect.x, baseboard_rect.y),
                         (baseboard_rect.right, baseboard_rect.y), 2)
 
@@ -962,7 +1001,8 @@ class PygameHouseView:
 
         # Create persona at door
         door_center = self._get_door_center()
-        persona = Persona(emoji, persona_name, door_center, speech)
+        persona = Persona(emoji, persona_name, door_center, speech,
+                          app_name=get_app_name(window.process_name))
         persona.window_count = window.window_count
 
         # Add to groups
@@ -1162,7 +1202,8 @@ class PygameHouseView:
 
         - The focused app works at the desk.
         - Apps idle for a few minutes go sit on the sofa (while there's room).
-        - Apps idle for a long time doze off, on the sofa or where they stand.
+        - Apps idle for a long time, or with no window showing, doze off on the
+          sofa or where they stand.
         - Everyone else wanders around as before.
         """
         now = time.time()
@@ -1183,7 +1224,7 @@ class PygameHouseView:
 
             if window.is_active:
                 desired = 'desk'
-            elif window.idle_seconds >= NAP_AFTER_SECONDS:
+            elif not window.on_screen or window.idle_seconds >= NAP_AFTER_SECONDS:
                 desired = 'nap'
             elif window.idle_seconds >= SOFA_AFTER_SECONDS:
                 desired = 'sofa'
@@ -1351,23 +1392,70 @@ class PygameHouseView:
     def _draw_stats_header(self, panel_x, panel_y, panel_width, panel_height):
         """Draw stats overlay title and close instruction."""
         # Title
-        title_font = pygame.font.Font(None, 52)
+        title_font = get_font(52)
         title_surf = title_font.render("App Usage Statistics", True, (40, 60, 80))
-        title_rect = title_surf.get_rect(center=(SCREEN_WIDTH // 2, panel_y + 38))
+        title_rect = title_surf.get_rect(center=(SCREEN_WIDTH // 2, panel_y + 34))
         self.screen.blit(title_surf, title_rect)
 
         # Close instruction
-        close_font = pygame.font.Font(None, 22)
-        close_surf = close_font.render("Click anywhere to close", True, (140, 140, 140))
+        close_surf = render_text("Click anywhere to close", 22, (140, 140, 140))
         close_rect = close_surf.get_rect(center=(SCREEN_WIDTH // 2, panel_y + panel_height - 20))
         self.screen.blit(close_surf, close_rect)
 
+    def _draw_stats_tabs(self, panel_y):
+        """Draw the period tabs. Without saved stats there's only this session."""
+        self._stats_tab_rects = []
+        if not self.tracker.stats:
+            return
+        width, height = 120, 26
+        x = (SCREEN_WIDTH - width * len(STATS_PERIODS)) // 2
+        for i, (label, _) in enumerate(STATS_PERIODS):
+            tab = pygame.Rect(x + i * width, panel_y + 60, width - 6, height)
+            selected = i == self._stats_period
+            pygame.draw.rect(self.screen, CARD_BUTTON_COLOR if selected else (228, 234, 241), tab, border_radius=13)
+            text = render_text(label, 20, (255, 255, 255) if selected else (90, 110, 130))
+            self.screen.blit(text, text.get_rect(center=tab.center))
+            self._stats_tab_rects.append(tab)
+
+    def _handle_stats_click(self, mouse_pos):
+        """Switch period if a tab was clicked, otherwise close the stats panel."""
+        for i, tab in enumerate(self._stats_tab_rects):
+            if tab.collidepoint(mouse_pos):
+                self._stats_period = i
+                return
+        self.show_stats = False
+
+    def _get_stats_rows(self):
+        """Get the usage rows for the selected period, most focused first.
+
+        Returns:
+            List of dicts with name, app, open, active (seconds) and is_active
+        """
+        windows = self.tracker.get_all_windows()
+        days = STATS_PERIODS[self._stats_period][1]
+        if days is None:
+            rows = [{
+                'name': self.personification_manager.get_persona_for_window(
+                    w.hwnd, w.title, w.process_name)[0],
+                'app': get_app_name(w.process_name),
+                'open': w.total_open_time.total_seconds(),
+                'active': w.active_time.total_seconds(),
+                'is_active': w.is_active and w.is_visible,
+            } for w in windows]
+        else:
+            active_apps = {get_app_name(w.process_name) for w in windows if w.is_active and w.is_visible}
+            rows = [{
+                'name': app, 'app': app, 'open': t['open'], 'active': t['active'],
+                'is_active': app in active_apps,
+            } for app, t in self.tracker.stats.get_totals(days).items()]
+        return sorted(rows, key=lambda r: (r['active'], r['open']), reverse=True)
+
     def _draw_stats_table_header(self, panel_x, panel_y):
         """Draw the stats table column headers."""
-        y_offset = panel_y + 95
-        header_font = pygame.font.Font(None, 26)
+        y_offset = panel_y + 98
+        header_font = get_font(26)
         headers = ["App", "Total Time", "Active Time", "Focus %"]
-        x_positions = [panel_x + 70, panel_x + 330, panel_x + 490, panel_x + 600]
+        x_positions = [panel_x + 70, panel_x + 290, panel_x + 440, panel_x + 595]
 
         for i, header in enumerate(headers):
             header_surf = header_font.render(header, True, (60, 80, 100))
@@ -1399,62 +1487,41 @@ class PygameHouseView:
         # Draw panel components
         self._draw_stats_panel_background(panel_x, panel_y, panel_width, panel_height)
         self._draw_stats_header(panel_x, panel_y, panel_width, panel_height)
+        self._draw_stats_tabs(panel_y)
         y_offset, x_positions = self._draw_stats_table_header(panel_x, panel_y)
 
-        # Get sorted windows
-        windows = self.tracker.get_all_windows()
-        sorted_windows = sorted(windows, key=lambda w: w.total_open_time, reverse=True)
+        rows = self._get_stats_rows()
+        if not rows:
+            empty = render_text("Nothing recorded yet", 24, (140, 140, 140))
+            self.screen.blit(empty, empty.get_rect(center=(SCREEN_WIDTH // 2, panel_y + panel_height // 2)))
 
         # Setup fonts and rendering parameters
-        stats_font = pygame.font.Font(None, 24)
-        emoji_font = pygame.font.SysFont('segoeuiemoji,applesymbolsbook,notocoloremoji', 24)
+        stats_font = get_font(24)
         line_height = 38
-        max_lines = 8
 
-        # Display each window with enhanced visuals
-        for idx, window in enumerate(sorted_windows[:max_lines]):
-            # Get persona info
-            persona_name, activity = self.personification_manager.get_persona_for_window(
-                window.hwnd, window.title, window.process_name
-            )
-
-            # Format times using utility function
-            total_time_str = format_timedelta(window.total_open_time)
-            active_time_str = format_timedelta(window.active_time)
-
-            # Get seconds for progress bar calculation
-            total_seconds = int(window.total_open_time.total_seconds())
-            active_seconds = int(window.active_time.total_seconds())
+        # Display each app with enhanced visuals
+        for idx, row in enumerate(rows[:STATS_MAX_ROWS]):
+            persona_name = row['name']
+            total_seconds = int(row['open'])
+            active_seconds = int(row['active'])
+            total_time_str = format_timedelta(timedelta(seconds=total_seconds))
+            active_time_str = format_timedelta(timedelta(seconds=active_seconds))
 
             # Alternate row colors with gradient
             if idx % 2 == 0:
                 row_rect = pygame.Rect(panel_x + 25, y_offset - 6, panel_width - 50, line_height)
                 pygame.draw.rect(self.screen, (245, 248, 252), row_rect, border_radius=8)
 
-            # Highlight active window
-            if window.is_active:
+            # Highlight active app
+            if row['is_active']:
                 row_rect = pygame.Rect(panel_x + 25, y_offset - 6, panel_width - 50, line_height)
                 pygame.draw.rect(self.screen, (255, 250, 220), row_rect, border_radius=8)
                 pygame.draw.rect(self.screen, (255, 215, 0), row_rect, 2, border_radius=8)
 
-            # Draw sprite icon (same as house view)
-            if window.hwnd in self._persona_map:
-                # Use the same sprite as in the house view
-                persona = self._persona_map[window.hwnd]
-                if persona.use_sprites and persona.character_sprite:
-                    # Scale down sprite for stats view (1.5x instead of 3x)
-                    small_sprite = pygame.transform.scale(persona.character_sprite, (24, 24))
-                    self.screen.blit(small_sprite, (panel_x + 40, y_offset - 2))
-                else:
-                    # Fallback to emoji
-                    emoji = activity.split()[0] if activity else "🧑"
-                    emoji_surf = emoji_font.render(emoji, True, (0, 0, 0))
-                    self.screen.blit(emoji_surf, (panel_x + 40, y_offset))
-            else:
-                # Window not in house view yet, use emoji fallback
-                emoji = activity.split()[0] if activity else "🧑"
-                emoji_surf = emoji_font.render(emoji, True, (0, 0, 0))
-                self.screen.blit(emoji_surf, (panel_x + 40, y_offset))
+            # Draw the same character as in the house view
+            sprite = Persona.get_character_sprite(row['app'])
+            if sprite:
+                self.screen.blit(pygame.transform.scale(sprite, (24, 24)), (panel_x + 40, y_offset - 2))
 
             # Draw app name (truncate to prevent overflow)
             max_name_length = 20
@@ -1472,7 +1539,7 @@ class PygameHouseView:
             self.screen.blit(active_surf, (x_positions[2], y_offset + 2))
 
             # Progress bar showing active/total ratio
-            bar_width = 90
+            bar_width = 80
             bar_height = 12
             bar_x = x_positions[3]
             bar_y = y_offset + 6
@@ -1500,13 +1567,27 @@ class PygameHouseView:
 
                 # Percentage text (right-aligned within remaining space)
                 percent_text = f"{int(ratio * 100)}%"
-                percent_font = pygame.font.Font(None, 18)
+                percent_font = get_font(18)
                 percent_surf = percent_font.render(percent_text, True, (100, 100, 100))
                 # Position with right margin
                 percent_x = min(bar_x + bar_width + 8, panel_x + panel_width - 50)
                 self.screen.blit(percent_surf, (percent_x, y_offset + 4))
 
             y_offset += line_height
+
+    def _update_daylight(self):
+        """Match the light in the house to the time of day."""
+        now = time.time()
+        if not DAY_NIGHT_CYCLE or now - self._last_light_update < LIGHT_UPDATE_INTERVAL:
+            return
+        self._last_light_update = now
+        darkness = get_darkness(datetime.now())
+        if darkness != self._darkness:
+            self._darkness = darkness
+            self._light_map = create_light_map(
+                LIT_RECT.size, darkness,
+                (LAMP_POS[0] - LIT_RECT.x, LAMP_POS[1] - LIT_RECT.y),
+                (MONITOR_POS[0] - LIT_RECT.x, MONITOR_POS[1] - LIT_RECT.y))
 
     def _persona_at(self, pos):
         """Find the persona under a screen position.
@@ -1549,12 +1630,31 @@ class PygameHouseView:
         hwnd = self._selected_hwnd
         if hwnd is None:
             return
-        name = self._persona_map[hwnd].name if hwnd in self._persona_map else hwnd
-        if self.tracker.activate_window(hwnd):
-            logger.info(f"Switched to {name}")
-        else:
-            self._card_message = ("Couldn't switch to this app", time.time())
-            logger.info(f"Could not switch to {name}")
+        self.tracker.activate_window(hwnd)
+        self._pending_switch = {'hwnd': hwnd, 'started': time.time(), 'retried': False}
+
+    def _update_pending_switch(self):
+        """Confirm that a requested app came to the front, retrying once if not.
+
+        The system can accept a request and then ignore it, so the only
+        reliable answer is to look at which app is in front.
+        """
+        switch = self._pending_switch
+        if switch is None:
+            return
+        hwnd = switch['hwnd']
+        elapsed = time.time() - switch['started']
+        if self.tracker.is_frontmost(hwnd):
+            self._pending_switch = None
+            logger.info(f"Switched to {hwnd} after {elapsed:.1f}s (retried: {switch['retried']})")
+        elif elapsed >= SWITCH_GIVE_UP_AFTER:
+            self._pending_switch = None
+            logger.warning(f"Could not switch to {hwnd}")
+            if self._selected_hwnd == hwnd:
+                self._card_message = ("Couldn't switch to this app", time.time())
+        elif elapsed >= SWITCH_RETRY_AFTER and not switch['retried']:
+            switch['retried'] = True
+            self.tracker.activate_window(hwnd, force=True)
 
     def _handle_card_click(self, mouse_pos):
         """Handle a click while the card is open.
@@ -1579,8 +1679,11 @@ class PygameHouseView:
 
     def _update_cursor(self, mouse_pos):
         """Show a hand cursor over clickable personas and the card button."""
-        over = (self._persona_at(mouse_pos) is not None and not self.show_stats) or (
-            self._card_button_rect is not None and self._card_button_rect.collidepoint(mouse_pos))
+        if self.show_stats:
+            over = any(tab.collidepoint(mouse_pos) for tab in self._stats_tab_rects)
+        else:
+            over = self._persona_at(mouse_pos) is not None or (
+                self._card_button_rect is not None and self._card_button_rect.collidepoint(mouse_pos))
         if over != self._hand_cursor:
             self._hand_cursor = over
             try:
@@ -1624,15 +1727,15 @@ class PygameHouseView:
         pygame.draw.rect(self.screen, CARD_BORDER_COLOR, card, 3, border_radius=14)
 
         pad = 16
-        title_font = pygame.font.Font(None, 30)
-        small_font = pygame.font.Font(None, 20)
-        row_font = pygame.font.Font(None, 21)
+        title_font = get_font(30)
+        small_font = get_font(20)
+        row_font = get_font(21)
 
         # Name and app
         title = title_font.render(persona.name, True, CARD_TITLE_COLOR)
         self.screen.blit(title, (card.x + pad, card.y + 14))
         app_line = window.process_name
-        if window.window_count > 1:
+        if window.window_count > 1 and window.on_screen:
             app_line += f"  \u00b7  {window.window_count} windows"
         self.screen.blit(small_font.render(app_line, True, CARD_LABEL_COLOR), (card.x + pad, card.y + 38))
 
@@ -1641,6 +1744,8 @@ class PygameHouseView:
         status_text, status_color = STATE_DESCRIPTIONS.get(state, STATE_DESCRIPTIONS['roam'])
         if window.is_active:
             status_text, status_color = "Focused right now", (220, 170, 30)
+        elif not window.on_screen:
+            status_text = "Napping (no window showing)"
         pygame.draw.circle(self.screen, status_color, (card.x + pad + 5, card.y + 64), 5)
         self.screen.blit(row_font.render(status_text, True, CARD_VALUE_COLOR), (card.x + pad + 16, card.y + 57))
 
@@ -1689,21 +1794,18 @@ class PygameHouseView:
 
     def render(self):
         """Render the scene."""
-        # Background
-        self.screen.fill(BACKGROUND_COLOR)
-
-        # House
-        self._draw_house()
-
-        # Furniture (static layer)
-        self.screen.blit(self._furniture_surface, (0, 0))
+        # House and furniture (static layer)
+        self.screen.blit(self._background_surface, (0, 0))
 
         # Ring under the selected persona
         if self._selected_hwnd is not None:
             self._draw_selection_ring()
 
-        # All sprites (door, personas, speech bubbles)
-        self.all_sprites.draw(self.screen)
+        # Door and personas, then the light, then speech bubbles so they stay bright
+        self.screen.blits([(s.image, s.rect) for s in self.all_sprites if not isinstance(s, SpeechBubble)])
+        if self._light_map:
+            self.screen.blit(self._light_map, LIT_RECT, special_flags=pygame.BLEND_RGB_MULT)
+        self.screen.blits([(s.image, s.rect) for s in self.all_sprites if isinstance(s, SpeechBubble)])
 
         # Particles (on top)
         self.particles.draw(self.screen)
@@ -1739,9 +1841,9 @@ class PygameHouseView:
                     if event.button == 1:  # Left click
                         mouse_pos = event.pos
 
-                        # Check if stats overlay is showing - close it on any click
+                        # Stats overlay is showing: switch tab, or close it
                         if self.show_stats:
-                            self.show_stats = False
+                            self._handle_stats_click(mouse_pos)
                             continue
 
                         # Details card: switch button, clicks inside, or close
@@ -1806,6 +1908,12 @@ class PygameHouseView:
             # Remove exited personas
             self._remove_exited_personas()
 
+            # Day and night
+            self._update_daylight()
+
+            # Check on a requested app switch
+            self._update_pending_switch()
+
             # Desk / sofa / nap behaviour
             self._update_behaviors()
 
@@ -1823,7 +1931,7 @@ class PygameHouseView:
 
             # Display FPS
             fps_text = f"FPS: {int(self.clock.get_fps())}"
-            fps_surf = self._fps_font.render(fps_text, True, FPS_TEXT_COLOR)
+            fps_surf = render_text(fps_text, FPS_FONT_SIZE, FPS_TEXT_COLOR)
             self.screen.blit(fps_surf, FPS_DISPLAY_POS)
 
             pygame.display.flip()

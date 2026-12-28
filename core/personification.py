@@ -23,6 +23,7 @@ FRIENDLY_APP_NAMES = {
     "whatsapp": "WhatsApp",
 
     # Development
+    "xcode": "Xcode",  # Before "code", which it contains
     "code": "VS Code",
     "vscode": "VS Code",
     "pycharm": "PyCharm",
@@ -36,6 +37,7 @@ FRIENDLY_APP_NAMES = {
 
     # Productivity
     "winword": "Word",
+    "microsoft word": "Word",
     "excel": "Excel",
     "powerpnt": "PowerPoint",
     "outlook": "Outlook",
@@ -163,6 +165,23 @@ ROOMS = [
 ]
 
 
+def get_app_name(process_name: str) -> str:
+    """Get an app's friendly name, the same for all of its windows.
+
+    Args:
+        process_name: Process name, like "chrome.exe" or "Google Chrome"
+
+    Returns:
+        Friendly name, like "Chrome"
+    """
+    name = process_name.replace('.exe', '').replace('.app', '').strip()
+    lower = name.lower()
+    for key, friendly_name in FRIENDLY_APP_NAMES.items():
+        if key in lower:
+            return friendly_name
+    return name[0].upper() + name[1:] if name else "Unknown"
+
+
 class PersonificationManager:
     """Manages the personification of windows as people in a house."""
 
@@ -252,20 +271,7 @@ class PersonificationManager:
                 base_name = clean_name.capitalize()
             lookup_key = window_title.lower()
         else:
-            # Normal process name handling
-            # Look up friendly name first
-            base_name = None
-            for key, friendly_name in FRIENDLY_APP_NAMES.items():
-                if key in clean_name:
-                    base_name = friendly_name
-                    break
-
-            # Fallback to capitalized process name if no friendly name found
-            if not base_name:
-                if clean_name:
-                    base_name = clean_name[0].upper() + clean_name[1:]
-                else:
-                    base_name = "Unknown"
+            base_name = get_app_name(process_name)
             lookup_key = clean_name
 
         # Generate a unique personified name

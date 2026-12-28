@@ -7,6 +7,7 @@ from core.window_tracker_base import WindowTrackerBase
 from core.data_models import WindowInfo
 
 try:
+    import win32api
     import win32gui
     import win32process
     import win32con
@@ -125,7 +126,7 @@ class WindowsWindowTracker(WindowTrackerBase):
             logger.debug(f"Error validating window {hwnd}: {e}")
             return False
 
-    def activate_window(self, window) -> bool:
+    def activate_window(self, window, force: bool = False) -> bool:
         """Bring a window to the front, restoring it if minimized."""
         if not WINDOWS_AVAILABLE:
             return False
@@ -138,6 +139,22 @@ class WindowsWindowTracker(WindowTrackerBase):
             # Windows can refuse focus changes from background apps
             logger.warning(f"Could not activate window {window.hwnd}: {e}")
             return False
+
+    def is_frontmost(self, window) -> Optional[bool]:
+        """Check whether this window is the foreground window."""
+        if not WINDOWS_AVAILABLE:
+            return None
+        return win32gui.GetForegroundWindow() == window.hwnd
+
+    def seconds_since_input(self) -> float:
+        """Seconds since the last keyboard or mouse input."""
+        try:
+            # Both values are 32-bit millisecond counters that wrap around
+            elapsed_ms = (win32api.GetTickCount() - win32api.GetLastInputInfo()) & 0xFFFFFFFF
+            return elapsed_ms / 1000.0
+        except Exception as e:
+            logger.debug(f"Error reading input idle time: {e}")
+            return 0.0
 
     def _get_window_title(self, hwnd: int) -> str:
         """Get window title.

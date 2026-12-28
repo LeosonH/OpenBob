@@ -15,9 +15,11 @@ Watch your apps come alive as personas:
 - **Idle time** - Characters wander around the house naturally
 - **At the desk** - The app you're using works at the desk
 - **On the sofa** - Apps you haven't touched in a few minutes take a seat (two fit)
-- **Napping** - Apps idle for 15+ minutes doze off with floating "z"s
+- **Napping** - Apps idle for 15+ minutes doze off with floating "z"s. On macOS, so do apps that are running with no window showing (minimized, closed, or on another Space); they leave when you quit them
 - **Click a persona** - See its app, status, open time, focus time and when you last used it, and jump to the app with **Switch to**
 - **Window badge** - A red badge shows how many windows an app has open (macOS, when titles are hidden)
+- **A look of its own** - Each app's skin, clothes, hair and hat come from its name, so Slack looks like Slack on every launch
+- **Day and night** - The house dims in the evening and the desk lamp comes on (`DAY_NIGHT_CYCLE` in `config.py`, hours in `gui/daylight.py`)
 - **Speech bubbles** - See what they're saying in real-time
 
 **Speech System (currently hardcoded):**
@@ -47,11 +49,14 @@ window-tracker/
 │   ├── window_tracker_macos.py    # macOS implementation (Quartz/AppKit)
 │   ├── window_tracker_factory.py  # Platform detection & creation
 │   ├── time_tracker.py            # Background thread tracking
+│   ├── stats_store.py             # Daily totals saved to disk
 │   ├── personification.py         # Persona generation & friendly names
 │   └── simulation.py              # Test simulation mode
 ├── gui/
 │   ├── pygame_house_view.py       # Main house visualization (60 FPS)
 │   ├── pygame_sprites.py          # Sprite classes (Persona, Door, Speech)
+│   ├── daylight.py                # Day and night lighting
+│   ├── fonts.py                   # Shared font and text cache
 │   ├── sprite_loader.py           # Sprite sheet loader & character manager
 │   ├── pygame_particles.py        # Particle system (optimized)
 │   └── pygame_sounds.py           # Procedural sound generation
@@ -103,7 +108,7 @@ python main.py
 
 ## Usage Statistics
 
-Click the **Stats** button (bottom-left) to view:
+Click the **Stats** button (bottom-left) and pick **Today**, **Last 7 days** or **This session** to view:
 - **App names** with matching sprite icons from house view
 - **Total open time** - How long each app has been running
 - **Active time** - How long each app has been focused
@@ -112,9 +117,13 @@ Click the **Stats** button (bottom-left) to view:
   - Green (>70%) - High focus (actively used most of the time)
   - Orange (30-70%) - Medium focus (moderate attention)
   - Gray (<30%) - Low focus (mostly idle/background)
-- Shows top 8 apps sorted by total open time
+- Shows top 8 apps, most focused first
 - Golden highlight for currently active app
 - Same sprites as house view for visual consistency
+
+Daily totals are saved every minute and when you quit, on your computer only. The file holds app names and seconds, never window titles. Delete it to start over:
+- **macOS**: `~/Library/Application Support/OpenBob/stats.json`
+- **Windows**: `%APPDATA%\OpenBob\stats.json`
 
 
 ## How It Works
@@ -129,7 +138,7 @@ Click the **Stats** button (bottom-left) to view:
 
 ### Time Tracking
 - **Total Open Time**: Wall clock time since window appeared
-- **Active Time**: Cumulative focus time
+- **Active Time**: Cumulative focus time. Doesn't count while the computer sleeps, or after 5 minutes without keyboard or mouse input (`AWAY_AFTER_SECONDS` in `config.py`)
 - Background thread with thread-safe dict
 - Mutex locks prevent race conditions
 
