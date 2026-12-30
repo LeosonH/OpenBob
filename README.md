@@ -2,7 +2,7 @@
 
 A cross-platform Python application for tracking open windows (Windows & macOS) with an immersive "House View" visualization that brings your computer usage to life!
 
-<img src="https://raw.githubusercontent.com/LeosonH/OpenBob/refs/heads/main/misc/openbob.gif" width="480" height="480" />
+<img src="https://raw.githubusercontent.com/LeosonH/OpenBob/refs/heads/main/misc/openbob.gif" width="720" alt="Apps as pixel-art characters in a house, by day and night" />
 
 ## Features
 
@@ -11,15 +11,16 @@ Watch your apps come alive as personas:
 
 - **Open an app** - Someone enters through the door
 - **Close an app** - They say goodbye and exit through the door
-- **Active window** - Golden glow with floating particles
+- **Active window** - Golden outline with floating sparkles
 - **Idle time** - Characters wander around the house naturally
-- **At the desk** - The app you're using works at the desk
-- **On the sofa** - Apps you haven't touched in a few minutes take a seat (two fit)
+- **At the desk** - The app you're using works behind a laptop at the desk
+- **On the sofa** - Apps you haven't touched in a few minutes take a seat (three fit)
 - **Napping** - Apps idle for 15+ minutes doze off with floating "z"s. On macOS, so do apps that are running with no window showing (minimized, closed, or on another Space); they leave when you quit them
 - **Click a persona** - See its app, status, open time, focus time and when you last used it, and jump to the app with **Switch to**
 - **Window badge** - A red badge shows how many windows an app has open (macOS, when titles are hidden)
 - **A look of its own** - Each app's skin, clothes, hair and hat come from its name, so Slack looks like Slack on every launch
-- **Day and night** - The house dims in the evening and the desk lamp comes on (`DAY_NIGHT_CYCLE` in `config.py`, hours in `gui/daylight.py`)
+- **Little movements** - Characters walk, breathe, blink, sit, and lie down to sleep
+- **Day and night** - The sky in the windows follows the clock; in the evening the house dims and the lamps come on (`DAY_NIGHT_CYCLE` in `config.py`, hours in `gui/daylight.py`)
 - **Speech bubbles** - See what they're saying in real-time
 
 **Speech System (currently hardcoded):**
@@ -54,6 +55,7 @@ window-tracker/
 │   └── simulation.py              # Test simulation mode
 ├── gui/
 │   ├── pygame_house_view.py       # Main house visualization (60 FPS)
+│   ├── scene.py                   # Pixel art: room, furniture, door, panels, icons
 │   ├── pygame_sprites.py          # Sprite classes (Persona, Door, Speech)
 │   ├── daylight.py                # Day and night lighting
 │   ├── fonts.py                   # Shared font and text cache
@@ -104,6 +106,7 @@ python main.py
 **Configuration:**
 - Edit `config.py` to change default settings
 - `ALWAYS_ON_TOP = True/False` - Start with window always on top
+- `SHOW_FPS = True/False` - Show the frame rate in the corner (off by default)
 
 
 ## Usage Statistics
@@ -186,6 +189,9 @@ NAP_AFTER_SECONDS = 15 * 60            # Long-idle apps doze off
 RETURN_GREETING_AFTER_SECONDS = 10 * 60
 CONTEXT_SPEECH_CHANCE = 0.6            # How often idle lines use real usage data
 ```
+
+### Redecorate
+The room is drawn in `gui/scene.py` on a 300x200 canvas and enlarged 3x to match the characters. Furniture positions are at the top of the file (`SOFA`, `DESK`, `RUG`, `WINDOWS`...), and seats follow `SOFA_SEATS` and `DESK_SEATS`. If you move the desk or the corner plants, update `OBSTACLES` in `gui/pygame_house_view.py` too, so nobody wanders into them.
 
 ### Add Custom Speech Lines
 At the top of `gui/pygame_house_view.py` (module-level constants):

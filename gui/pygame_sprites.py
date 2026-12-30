@@ -1,9 +1,22 @@
 """Pygame sprite classes for the house view."""
-import pygame
-import random
 import math
+import random
+from functools import lru_cache
+
+import pygame
+
 from gui.fonts import get_font, render_text
+from gui.scene import PIXEL, create_door, create_panel, enlarge
 from gui.sprite_loader import CharacterSpriteManager
+
+
+@lru_cache(maxsize=None)
+def _get_shadow(width):
+    """Get a soft shadow for a character's feet (width in art pixels)."""
+    art = pygame.Surface((width, 4), pygame.SRCALPHA)
+    pygame.draw.rect(art, (50, 24, 30, 80), (1, 0, width - 2, 4))
+    pygame.draw.rect(art, (50, 24, 30, 80), (0, 1, width, 2))
+    return enlarge(art)
 
 
 class Persona(pygame.sprite.Sprite):
@@ -23,10 +36,10 @@ class Persona(pygame.sprite.Sprite):
 
     @classmethod
     def get_character_sprite(cls, app_name):
-        """Get an app's character sprite (None if the sprite sheet isn't loaded)."""
+        """Get a small picture of an app's character (None without the sprite sheet)."""
         if cls._sprite_manager is None:
             return None
-        return cls._sprite_manager.get_character(app_name)['idle']
+        return cls._sprite_manager.get_character(app_name)['icon']
 
     def __init__(self, emoji, name, pos, speech_text=None, app_name=None):
         """Initialize persona sprite.
@@ -47,22 +60,14 @@ class Persona(pygame.sprite.Sprite):
         # Get character sprite from manager
         if self._sprite_manager:
             self.character_data = self._sprite_manager.get_character(app_name or name)
-            # Store the single sprite for this character (no animation to prevent blinking)
-            self.character_sprite = self.character_data['idle']
             self.use_sprites = True
-
-            # Cache for flipped version
-            self._cached_sprite = None
-            self._cached_facing_right = True
         else:
             # Fallback to emoji if sprites not initialized
             self.use_sprites = False
             self.character_data = None
-            self.character_sprite = None
 
         # Animation state
         self.bob_time = random.random() * math.pi * 2  # Random start phase
-        self.scale_pulse = 0
         self.is_moving = False
         self.walk_frame = 0
         self.walk_speed = 0
@@ -72,8 +77,9 @@ class Persona(pygame.sprite.Sprite):
         self.facing_right = True
 
         # Speech bubble
-        self.speech_text = speech_text
+        self.speech_text = None
         self.speech_bubble = None
+        self.set_speech(speech_text)
 
         # Movement animation
         self.move_progress = 1.0  # 0.0 to 1.0
@@ -81,7 +87,6 @@ class Persona(pygame.sprite.Sprite):
 
         # Active glow effect
         self.is_active = False
-        self.glow_time = 0
         self.glow_emission_timer = 0  # Timer for controlled glow particle emission
         self.glow_emission_interval = 0.2  # Emit every 0.2 seconds (~5 particles/sec)
 
@@ -94,129 +99,99 @@ class Persona(pygame.sprite.Sprite):
 
         # Napping (long-idle apps doze off and show floating "z"s)
         self.is_napping = False
+        self.is_sitting = False  # On the sofa
+        self.next_blink = random.uniform(1, 6)  # Seconds until the next blink
+        self._drawn_frame = None
 
         self.render()
 
+    @property
+    def base_y(self):
+        """Where the feet touch the floor, for drawing nearer things on top."""
+        return self.pos[1] + 9
+
+    def _get_frame(self):
+        """Pick the animation frame for what the persona is doing.
+
+        Returns:
+            Frame name, without the "_active" suffix
+        """
+        if self.is_moving:
+            return ('walk_0', 'idle', 'walk_1', 'idle')[int(self.walk_frame) % 4]
+        if self.is_napping and not self.is_sitting:
+            return 'lie'
+        eyes = 'blink' if self.is_napping or self.next_blink < 0 else 'idle'
+        speed = 0.35 if self.is_napping else 0.6
+        breath = '_low' if math.sin(self.bob_time * speed) > 0 else ''
+        return ('sit_' if self.is_sitting else '') + eyes + breath
+
     def render(self):
-        """Render the sprite."""
-        # Create surface with transparency
-        self.image = pygame.Surface((100, 100), pygame.SRCALPHA)
+        """Draw the character and its shadow (names are drawn by draw_overlay)."""
+        if not self.use_sprites:
+            self._render_emoji()
+            return
 
-        # Active glow effect
-        if self.is_active:
-            glow_radius = 45 + int(math.sin(self.glow_time) * 5)
-            glow_surf = pygame.Surface((100, 100), pygame.SRCALPHA)
-            for i in range(3):
-                alpha = 30 - i * 10
-                radius = glow_radius + i * 5
-                pygame.draw.circle(glow_surf, (255, 215, 0, alpha), (50, 40), radius)
-            self.image.blit(glow_surf, (0, 0))
-
-        # Bob animation offset (more pronounced when walking, slow breathing when napping)
-        if self.is_moving and self.walk_speed > 0.5:
-            bob_offset = math.sin(self.walk_frame * 4) * 5
-        elif self.is_napping:
-            bob_offset = math.sin(self.bob_time * 0.4) * 1
-        else:
-            bob_offset = math.sin(self.bob_time) * 2
-
-        # Draw shadow (ellipse at bottom)
-        shadow_alpha = max(0, 100 - int(abs(bob_offset) * 10))
-        shadow_surf = pygame.Surface((60, 15), pygame.SRCALPHA)
-        pygame.draw.ellipse(shadow_surf, (0, 0, 0, shadow_alpha), shadow_surf.get_rect())
-        self.image.blit(shadow_surf, (20, 75))
-
-        # Draw character (sprite or emoji fallback)
-        if self.use_sprites and self.character_sprite:
-            # Use single sprite frame (no animation) for stability
-            # Only flip if direction changed
-            if self._cached_sprite is None or self._cached_facing_right != self.facing_right:
-                if not self.facing_right and self.is_moving:
-                    self._cached_sprite = pygame.transform.flip(self.character_sprite, True, False)
-                else:
-                    self._cached_sprite = self.character_sprite
-                self._cached_facing_right = self.facing_right
-
-            # Blit the stable cached sprite
-            char_rect = self._cached_sprite.get_rect(center=(50, 35 + bob_offset))
-            self.image.blit(self._cached_sprite, char_rect)
-
-        else:
-            # Fallback to emoji rendering
-            scale = 1.0 + math.sin(self.scale_pulse) * 0.05
-            font_size = int(48 * scale)
-
-            # Use cached font or create new one
-            if font_size not in self._emoji_font_cache:
-                try:
-                    self._emoji_font_cache[font_size] = pygame.font.SysFont('segoeuiemoji,applesymbolsbook,notocoloremoji', font_size)
-                except:
-                    self._emoji_font_cache[font_size] = get_font(font_size)
-
-            font = self._emoji_font_cache[font_size]
-            emoji_surf = font.render(self.emoji, True, (0, 0, 0))
-
-            # Flip if facing left
-            if not self.facing_right and self.is_moving:
-                emoji_surf = pygame.transform.flip(emoji_surf, True, False)
-
-            # Apply walking tilt
-            if self.is_moving and self.walk_speed > 0.5:
-                tilt = math.sin(self.walk_frame * 4) * 5
-                emoji_surf = pygame.transform.rotate(emoji_surf, tilt)
-
-            emoji_rect = emoji_surf.get_rect(center=(50, 35 + bob_offset))
-            self.image.blit(emoji_surf, emoji_rect)
-
-        # Draw name (cached since it never changes)
-        if self._name_surface_cache is None:
-            font_name = get_font(16)
-            text_surf = font_name.render(self.name, True, (50, 50, 50))
-            # Light pill behind the name so it stays readable on the rug and sofa
-            pill = pygame.Surface((text_surf.get_width() + 8, text_surf.get_height() + 2), pygame.SRCALPHA)
-            pygame.draw.rect(pill, (255, 250, 240, 170), pill.get_rect(), border_radius=5)
-            pill.blit(text_surf, (4, 1))
-            self._name_surface_cache = pill
-        name_surf = self._name_surface_cache
-        name_rect = name_surf.get_rect(center=(50, 65))
-        self.image.blit(name_surf, name_rect)
-
-        if self.window_count > 1:
-            self._draw_window_badge()
-
-        if self.is_napping and not self.is_moving:
-            self._draw_zzz()
-
+        frame = self._get_frame()
+        drawn = (frame, self.is_active, self.facing_right)
+        if drawn != self._drawn_frame:
+            self._drawn_frame = drawn
+            sprite = self.character_data[frame + ('_active' if self.is_active else '')]
+            if not self.facing_right:
+                sprite = pygame.transform.flip(sprite, True, False)
+            self.image = pygame.Surface((100, 100), pygame.SRCALPHA)
+            feet = 62  # Bottom of the outline within the image
+            if not self.is_sitting or self.is_moving:
+                self.image.blit(_get_shadow(18 if frame == 'lie' else 12), (50 - (27 if frame == 'lie' else 18), feet - 9))
+            self.image.blit(sprite, sprite.get_rect(midbottom=(50, feet)))
         self.rect = self.image.get_rect(center=self.pos)
 
-    def _draw_window_badge(self):
+    def _render_emoji(self):
+        """Draw an emoji instead, when the sprite sheet is missing."""
+        self.image = pygame.Surface((100, 100), pygame.SRCALPHA)
+        if 48 not in self._emoji_font_cache:
+            self._emoji_font_cache[48] = pygame.font.SysFont('segoeuiemoji,applesymbolsbook,notocoloremoji', 48)
+        emoji = self._emoji_font_cache[48].render(self.emoji, True, (0, 0, 0))
+        self.image.blit(_get_shadow(12), (32, 53))
+        self.image.blit(emoji, emoji.get_rect(center=(50, 35 + math.sin(self.bob_time) * 2)))
+        self.rect = self.image.get_rect(center=self.pos)
+
+    def draw_overlay(self, screen):
+        """Draw the name, window badge and "z"s, which stay bright at night."""
+        if self._name_surface_cache is None:
+            text = render_text(self.name, 17, (66, 44, 46))
+            tag = create_panel((text.get_width() + 10, 18), (250, 240, 218), (250, 240, 218))
+            tag.blit(text, text.get_rect(center=(tag.get_width() // 2, tag.get_height() // 2 + 1)))
+            self._name_surface_cache = tag
+        x, y = self.pos
+        screen.blit(self._name_surface_cache, self._name_surface_cache.get_rect(center=(x, y + 23)))
+        if self.window_count > 1:
+            self._draw_window_badge(screen)
+        if self.is_napping and not self.is_moving:
+            self._draw_zzz(screen)
+
+    def _draw_window_badge(self, screen):
         """Draw a notification-style badge with the window count at the top right."""
         if self._badge_cache is None or self._badge_cache_count != self.window_count:
-            font = get_font(17)
-            text = str(self.window_count) if self.window_count < 100 else "99+"
-            text_surf = font.render(text, True, (255, 255, 255))
-            height = 18
-            width = max(height, text_surf.get_width() + 10)
-            badge = pygame.Surface((width, height), pygame.SRCALPHA)
-            pygame.draw.rect(badge, (205, 60, 50), badge.get_rect(), border_radius=height // 2)
-            pygame.draw.rect(badge, (255, 255, 255), badge.get_rect(), 2, border_radius=height // 2)
-            badge.blit(text_surf, text_surf.get_rect(center=(width / 2, height / 2 + 1)))
+            text = render_text(str(self.window_count) if self.window_count < 100 else "99+", 17, (255, 255, 255))
+            badge = create_panel((max(21, text.get_width() + 12), 21), (214, 66, 60), (110, 30, 40))
+            badge.blit(text, text.get_rect(center=(badge.get_width() // 2, badge.get_height() // 2 + 1)))
             self._badge_cache = badge
             self._badge_cache_count = self.window_count
-        # Top-right corner of the character sprite
-        self.image.blit(self._badge_cache, self._badge_cache.get_rect(center=(74, 14)))
+        screen.blit(self._badge_cache, self._badge_cache.get_rect(center=(self.pos[0] + 25, self.pos[1] - 34)))
 
-    def _draw_zzz(self):
+    def _draw_zzz(self, screen):
         """Draw "z"s drifting up from a napping persona's head."""
+        lying = not self.is_sitting
         for i in range(3):
             # Each z rises and fades on a staggered 3-second loop
             phase = (self.bob_time / 9.0 + i / 3.0) % 1.0
-            alpha = int(255 * (1.0 - phase))
-            z_surf = render_text("z" if i % 2 == 0 else "Z", 22, (70, 90, 160))
-            z_surf.set_alpha(alpha)
-            x = 30 - i * 6 + math.sin(phase * math.pi * 2) * 3
-            y = 18 - phase * 18
-            self.image.blit(z_surf, (x, y))
+            z_surf = render_text("z" if i % 2 == 0 else "Z", 22, (232, 236, 255))
+            shade = render_text("z" if i % 2 == 0 else "Z", 22, (52, 52, 96))
+            x = self.pos[0] - 22 - i * 6 + math.sin(phase * math.pi * 2) * 3
+            y = self.pos[1] - (34 if lying else 40) - phase * 20
+            for surface, offset in ((shade, 1), (z_surf, 0)):
+                surface.set_alpha(int(255 * (1.0 - phase)))
+                screen.blit(surface, (x + offset, y + offset))
 
     def set_target(self, target_pos):
         """Set movement target with animation.
@@ -237,7 +212,7 @@ class Persona(pygame.sprite.Sprite):
         """
         self.speech_text = text
         if text and not self.speech_bubble:
-            self.speech_bubble = SpeechBubble(text, self.pos)
+            self.speech_bubble = SpeechBubble(text, (self.pos[0], self.pos[1] - 44))
         elif not text and self.speech_bubble:
             self.speech_bubble.kill()
             self.speech_bubble = None
@@ -257,13 +232,14 @@ class Persona(pygame.sprite.Sprite):
         # Bob animation
         self.bob_time += dt * 3
 
-        # Scale pulse (subtle breathing effect)
-        self.scale_pulse += dt * 2
+        # Blinking: eyes stay closed for the last moment of each countdown
+        self.next_blink -= dt
+        if self.next_blink < -0.14:
+            self.next_blink = random.uniform(2, 6)
 
         # Glow animation and emission timer for active personas
         should_emit_glow = False
         if self.is_active:
-            self.glow_time += dt * 4
             self.glow_emission_timer += dt
             if self.glow_emission_timer >= self.glow_emission_interval:
                 should_emit_glow = True
@@ -302,12 +278,12 @@ class Persona(pygame.sprite.Sprite):
 
                 # Emit dust particles occasionally while walking (much less frequent)
                 if emit_dust_callback and int(self.walk_frame * 0.3) != int(self.last_step_time * 0.3):
-                    emit_dust_callback((self.pos[0], self.pos[1] + 30))
+                    emit_dust_callback((self.pos[0], self.pos[1] + 8))
                     self.last_step_time = self.walk_frame
 
         # Update speech bubble position
         if self.speech_bubble:
-            self.speech_bubble.update_position((self.pos[0], self.pos[1] - 50))
+            self.speech_bubble.update_position((self.pos[0], self.pos[1] - 44))
 
         self.render()
         return should_emit_glow
@@ -338,71 +314,47 @@ class SpeechBubble(pygame.sprite.Sprite):
         self.render()
 
     def update_position(self, pos):
-        """Update bubble position.
+        """Update bubble position, keeping it on screen.
 
         Args:
-            pos: New position (x, y)
+            pos: Where the tail points (x, y)
         """
         self.pos = list(pos)
-        self.rect.center = self.pos
+        self.rect.midbottom = self.pos
+        self.rect.clamp_ip(pygame.Rect(6, 6, 888, 588))
 
     def render(self):
         """Render the speech bubble."""
-        # Create text surface
+        # Wrap long lines
         font = get_font(20)
-        text_surf = font.render(self.text, True, (0, 0, 0))
-
-        # Calculate bubble size
-        padding = 15
-        width = min(200, text_surf.get_width() + padding * 2)
-        height = 45
-
-        # Create bubble surface with alpha
-        self.image = pygame.Surface((width, height + 15), pygame.SRCALPHA)
-
-        # Draw shadow
-        shadow_rect = pygame.Rect(3, 3, width, height)
-        pygame.draw.ellipse(self.image, (0, 0, 0, 80), shadow_rect)
-
-        # Draw white bubble
-        bubble_rect = pygame.Rect(0, 0, width, height)
-        pygame.draw.ellipse(self.image, (255, 255, 255, 255), bubble_rect)
-        pygame.draw.ellipse(self.image, (100, 100, 100, 255), bubble_rect, 2)
-
-        # Draw pointer (triangle)
-        pointer = [
-            (width // 2 - 8, height),
-            (width // 2 + 8, height),
-            (width // 2, height + 12)
-        ]
-        pygame.draw.polygon(self.image, (255, 255, 255, 255), pointer)
-        pygame.draw.lines(self.image, (100, 100, 100, 255), False,
-                         [pointer[0], pointer[2], pointer[1]], 2)
-
-        # Draw text (wrap if needed)
-        words = self.text.split()
-        lines = []
-        current_line = []
-        for word in words:
-            test_line = ' '.join(current_line + [word])
-            test_surf = font.render(test_line, True, (0, 0, 0))
-            if test_surf.get_width() <= width - padding * 2:
-                current_line.append(word)
+        lines, line = [], ""
+        for word in self.text.split():
+            longer = f"{line} {word}".strip()
+            if line and font.size(longer)[0] > 170:
+                lines.append(line)
+                line = word
             else:
-                if current_line:
-                    lines.append(' '.join(current_line))
-                current_line = [word]
-        if current_line:
-            lines.append(' '.join(current_line))
+                line = longer
+        lines.append(line)
 
-        # Blit text lines
-        y_offset = (height - len(lines) * 20) // 2
+        width = max(font.size(line)[0] for line in lines) + 24
+        bubble = create_panel((width, len(lines) * 17 + 15), (255, 252, 242), (66, 44, 46), shade=(226, 212, 190))
         for i, line in enumerate(lines):
-            line_surf = font.render(line, True, (0, 0, 0))
-            line_rect = line_surf.get_rect(center=(width // 2, y_offset + i * 20 + 10))
-            self.image.blit(line_surf, line_rect)
+            text = render_text(line, 20, (56, 38, 42))
+            bubble.blit(text, text.get_rect(center=(bubble.get_width() // 2, 16 + i * 17)))
 
-        self.rect = self.image.get_rect(center=self.pos)
+        # Tail: three shrinking steps that open into the bubble
+        w, h = bubble.get_size()
+        self.image = pygame.Surface((w, h + 9), pygame.SRCALPHA)
+        self.image.blit(bubble, (0, 0))
+        middle = w // 2 // PIXEL * PIXEL
+        for step, half in enumerate((2, 1, 0)):
+            y = h - 3 + step * PIXEL
+            self.image.fill((66, 44, 46), (middle - (half + 1) * PIXEL, y, (half * 2 + 3) * PIXEL, PIXEL))
+            self.image.fill((255, 252, 242), (middle - half * PIXEL, y, (half * 2 + 1) * PIXEL, PIXEL))
+        self.image.fill((66, 44, 46), (middle, h + 6, PIXEL, PIXEL))
+        self.rect = self.image.get_rect()
+        self.update_position(self.pos)
 
 
 class Door(pygame.sprite.Sprite):
@@ -416,13 +368,9 @@ class Door(pygame.sprite.Sprite):
         """
         super().__init__()
         self.pos = pos
-        self.width = 40
-        self.height = 80
-
         self.is_open = False
         self.open_progress = 0.0  # 0.0 = closed, 1.0 = open
         self.target_progress = 0.0
-
         self.render()
 
     def open(self):
@@ -435,50 +383,7 @@ class Door(pygame.sprite.Sprite):
 
     def render(self):
         """Render the door."""
-        self.image = pygame.Surface((self.width + 50, self.height + 10), pygame.SRCALPHA)
-
-        x_base = 5
-        y_base = 5
-
-        # Draw door frame
-        frame_rect = pygame.Rect(x_base - 5, y_base - 5,
-                                self.width + 10, self.height + 10)
-        pygame.draw.rect(self.image, (101, 67, 33), frame_rect, 3)
-
-        if self.open_progress < 0.1:
-            # Door closed
-            door_rect = pygame.Rect(x_base, y_base, self.width, self.height)
-            pygame.draw.rect(self.image, (139, 90, 43), door_rect)
-            pygame.draw.rect(self.image, (101, 67, 33), door_rect, 2)
-
-            # Door panels
-            panel1 = pygame.Rect(x_base + 5, y_base + 10,
-                               self.width - 10, self.height // 2 - 15)
-            panel2 = pygame.Rect(x_base + 5, y_base + self.height // 2 + 5,
-                               self.width - 10, self.height // 2 - 15)
-            pygame.draw.rect(self.image, (101, 67, 33), panel1, 2)
-            pygame.draw.rect(self.image, (101, 67, 33), panel2, 2)
-
-            # Door knob
-            knob_pos = (x_base + self.width - 8, y_base + self.height // 2)
-            pygame.draw.circle(self.image, (255, 215, 0), knob_pos, 4)
-        else:
-            # Door opening/open
-            # Show dark interior
-            interior_rect = pygame.Rect(x_base, y_base, self.width, self.height)
-            pygame.draw.rect(self.image, (30, 30, 30), interior_rect)
-
-            # Door panel sliding to the side
-            door_offset = int(self.open_progress * 35)
-            door_rect = pygame.Rect(x_base - door_offset, y_base,
-                                   self.width, self.height)
-            pygame.draw.rect(self.image, (139, 90, 43), door_rect)
-            pygame.draw.rect(self.image, (101, 67, 33), door_rect, 2)
-
-            # Knob on open door
-            knob_pos = (x_base - door_offset + 5, y_base + self.height // 2)
-            pygame.draw.circle(self.image, (255, 215, 0), knob_pos, 4)
-
+        self.image = create_door(self.open_progress)
         self.rect = self.image.get_rect(topleft=self.pos)
 
     def update(self, dt):

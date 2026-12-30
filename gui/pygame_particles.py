@@ -1,22 +1,23 @@
 """Particle system for visual effects."""
-import pygame
-import random
 import math
+import random
+
+from gui.scene import PIXEL
 
 
 class Particle:
-    """A single particle."""
+    """A single square speck that shrinks as it ages."""
 
-    def __init__(self, pos, velocity, color, lifetime, size=3, fade=True):
+    def __init__(self, pos, velocity, color, lifetime, size=1, gravity=0):
         """Initialize particle.
 
         Args:
             pos: Starting position (x, y)
-            velocity: Velocity vector (vx, vy)
+            velocity: Velocity (vx, vy) in pixels per second
             color: RGB color tuple
             lifetime: Lifetime in seconds
-            size: Particle size
-            fade: Whether to fade out
+            size: Starting size in art pixels
+            gravity: Downward pull in pixels per second, per second
         """
         self.pos = list(pos)
         self.velocity = list(velocity)
@@ -24,7 +25,7 @@ class Particle:
         self.lifetime = lifetime
         self.max_lifetime = lifetime
         self.size = size
-        self.fade = fade
+        self.gravity = gravity
 
     def update(self, dt):
         """Update particle.
@@ -32,14 +33,9 @@ class Particle:
         Args:
             dt: Delta time in seconds
         """
-        # Move
-        self.pos[0] += self.velocity[0]
-        self.pos[1] += self.velocity[1]
-
-        # Gravity (for some particle types)
-        self.velocity[1] += 200 * dt  # Gravity
-
-        # Age
+        self.velocity[1] += self.gravity * dt
+        self.pos[0] += self.velocity[0] * dt
+        self.pos[1] += self.velocity[1] * dt
         self.lifetime -= dt
 
     def is_dead(self):
@@ -47,23 +43,16 @@ class Particle:
         return self.lifetime <= 0
 
     def draw(self, screen):
-        """Draw particle to screen.
+        """Draw particle to screen, on the same pixel grid as everything else.
 
-        Args:
-            screen: Pygame surface
+        The color has no alpha on purpose: drawing one straight onto the macOS
+        window would leave see-through dark specks.
         """
         if self.is_dead():
             return
-
-        # Calculate alpha based on lifetime if fading
-        alpha = 255
-        if self.fade:
-            alpha = int(255 * (self.lifetime / self.max_lifetime))
-
-        # Draw directly to screen (more efficient than creating surface)
-        size = max(1, int(self.size * (self.lifetime / self.max_lifetime)))
-        color_with_alpha = (*self.color, alpha)
-        pygame.draw.circle(screen, color_with_alpha, (int(self.pos[0]), int(self.pos[1])), size)
+        size = math.ceil(self.size * self.lifetime / self.max_lifetime) * PIXEL
+        x, y = (int(c) // PIXEL * PIXEL for c in self.pos)
+        screen.fill(self.color, (x, y, size, size))
 
 
 class ParticleSystem:
@@ -98,8 +87,8 @@ class ParticleSystem:
                 velocity=velocity,
                 color=color,
                 lifetime=random.uniform(0.5, 1.0),
-                size=random.randint(2, 4),
-                fade=True
+                size=random.randint(1, 2),
+                gravity=200
             )
             self.particles.append(particle)
 
@@ -109,18 +98,16 @@ class ParticleSystem:
         Args:
             pos: Position (x, y)
         """
-        for _ in range(2):  # Reduced from 3 to 2 particles
+        for _ in range(2):
             velocity = (
-                random.uniform(-15, 15),  # Reduced velocity
-                random.uniform(-5, 5)
+                random.uniform(-15, 15),
+                random.uniform(-14, -4)
             )
             particle = Particle(
                 pos=pos,
                 velocity=velocity,
-                color=(220, 220, 220),  # Lighter gray for more subtlety
-                lifetime=random.uniform(0.15, 0.25),  # Shorter lifetime
-                size=random.randint(2, 3),  # Smaller size (was 3-6)
-                fade=True
+                color=(226, 196, 158),  # A little lighter than the floor
+                lifetime=random.uniform(0.2, 0.35)
             )
             self.particles.append(particle)
 
@@ -141,10 +128,9 @@ class ParticleSystem:
             particle = Particle(
                 pos=pos,
                 velocity=velocity,
-                color=(180, 180, 180),
+                color=random.choice([(240, 232, 220), (208, 196, 188)]),
                 lifetime=random.uniform(0.3, 0.6),
-                size=random.randint(2, 5),
-                fade=True
+                size=random.randint(1, 3)
             )
             self.particles.append(particle)
 
@@ -162,10 +148,8 @@ class ParticleSystem:
         particle = Particle(
             pos=(pos[0] + offset_x, pos[1] + offset_y),
             velocity=(0, -20),  # Float upward
-            color=(255, 215, 0),  # Gold
-            lifetime=random.uniform(0.3, 0.5),
-            size=2,
-            fade=True
+            color=(255, 224, 120),  # Gold
+            lifetime=random.uniform(0.6, 1.0)
         )
         self.particles.append(particle)
 

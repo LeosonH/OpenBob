@@ -1,7 +1,7 @@
 """Configuration constants for the Window Tracker application."""
 
 # Application version
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 
 # Polling intervals (seconds)
 WINDOW_ENUMERATION_INTERVAL = 1.0
@@ -43,8 +43,11 @@ DAEMON_THREAD = True
 # Saved stats
 STATS_SAVE_INTERVAL = 60.0  # Seconds between saves (also saved on exit)
 
-# Dim the house in the evening and turn on the desk lamp
+# Dim the house in the evening and turn on the lamps
 DAY_NIGHT_CYCLE = True
+
+# Show the frame rate in the corner (for development)
+SHOW_FPS = False
 
 # Window behavior
 ALWAYS_ON_TOP = False  # Set to True to keep window always on top
